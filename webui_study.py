@@ -702,7 +702,7 @@ def run(task, client, keys, config):
                 )
                 if pos is None:
                     raise CatalogError("起始章节不存在或尚未开放。", 400)
-                points = points[pos:]
+                points = [points[pos]] if config.get("only_chapter") else points[pos:]
             return key, points
         finally:
             isolated.http.close()

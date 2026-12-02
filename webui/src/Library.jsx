@@ -40,6 +40,20 @@ const chapterViews = [
   { key: "live", label: "直播" },
 ];
 
+function suggestedValue(q, answer) {
+  if (!q.font) return answer;
+  if (
+    !q.readable ||
+    answer?.title !== q.readable.title ||
+    JSON.stringify(answer.options) !== JSON.stringify(q.readable.options)
+  )
+    return;
+  if (answer.text !== undefined) return answer.text;
+  const options = q.options.length ? q.options : ["正确", "错误"];
+  const values = answer.indexes.map((i) => options[i]);
+  return q.type === "multiple" ? values : values[0];
+}
+
 export function Review({
   course,
   chapter,
@@ -110,11 +124,15 @@ export function Review({
       let count = 0;
       save((current) => {
         const next = { ...current };
-        for (const [id, value] of Object.entries(out.answers))
-          if (!next[id]?.length) {
-            next[id] = value;
+        for (const q of result.data.questions) {
+          const key = draftKey(q);
+          if (!next[key]?.length && Object.hasOwn(out.answers, q.id)) {
+            const value = suggestedValue(q, out.answers[q.id]);
+            if (!value?.length) continue;
+            next[key] = value;
             count++;
           }
+        }
         return next;
       });
       say("题库填入 " + count + " / " + out.total + " 题");
@@ -193,7 +211,9 @@ export function Review({
       {!!result.data?.questions.length && (
         <>
           <div className="practice-tools">
-            {result.data.questions.some((q) => !q.font) && (
+            {result.data.questions.some(
+              (q) => !q.font || (q.completedReview && q.readable),
+            ) && (
               <Button loading={bankBusy} onClick={suggest}>
                 题库自动填写
               </Button>
@@ -260,9 +280,10 @@ export function Review({
                 : "正在加载原题字体…"}
             </p>
           );
-        const font = q.font && !q.readable
-          ? { fontFamily: "cxreview-" + q.font + ", sans-serif" }
-          : undefined;
+        const font =
+          q.font && !q.readable
+            ? { fontFamily: "cxreview-" + q.font + ", sans-serif" }
+            : undefined;
         const options = q.options.length
           ? q.options
           : q.type === "judgement"
@@ -270,7 +291,9 @@ export function Review({
             : [];
         const choices = options.map((value, index) => ({
           value,
-          label: <span style={font}>{q.readable?.options[index] ?? value}</span>,
+          label: (
+            <span style={font}>{q.readable?.options[index] ?? value}</span>
+          ),
         }));
         return (
           <fieldset className="question" key={q.id}>

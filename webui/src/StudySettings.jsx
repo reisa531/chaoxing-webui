@@ -231,7 +231,14 @@ function ModelField({
   );
 }
 
-export default function StudySettings({ profile, close, saved, course }) {
+export default function StudySettings({
+  profile,
+  close,
+  saved,
+  course,
+  initialTab,
+  initialControl,
+}) {
   const [cfg, set] = useState(profile.settings);
   const [changes, change] = useState({});
   const [error, setError] = useState(null),
@@ -407,6 +414,10 @@ export default function StudySettings({ profile, close, saved, course }) {
   ];
   return (
     <Drawer
+      afterOpenChange={(visible) => {
+        if (visible && initialControl)
+          document.getElementById(initialControl)?.focus();
+      }}
       open
       title={course ? course.title + " · 题库与测验" : "学习设置"}
       onClose={close}
@@ -439,7 +450,11 @@ export default function StudySettings({ profile, close, saved, course }) {
               <Button disabled={busy} onClick={() => importCli()}>
                 从 CLI 导入并保存
               </Button>
-              <Button disabled={busy} onClick={() => picker.current?.click()}>
+              <Button
+                id="import-cli"
+                disabled={busy}
+                onClick={() => picker.current?.click()}
+              >
                 选择 INI 文件
               </Button>
               <input
@@ -469,6 +484,7 @@ export default function StudySettings({ profile, close, saved, course }) {
       )}
       <Form layout="vertical">
         <Tabs
+          defaultActiveKey={course ? "bank" : initialTab || "course"}
           items={[
             {
               key: "course",

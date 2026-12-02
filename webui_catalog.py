@@ -2,6 +2,7 @@
 
 import base64
 import re
+import unicodedata
 from hashlib import sha256
 from urllib.parse import urlencode, urlparse
 
@@ -292,6 +293,7 @@ class Catalog:
                             "id": f"{job_id}-{item['id'] or idx}",
                             **({"font": font_id} if font_id else {}),
                             **({"readable": item["readable"]} if "readable" in item else {}),
+                            **({"completedReview": True} if font_id and job.get("passed") is True else {}),
                             "type": item["type"],
                             "title": practice_text(item["title"]),
                             "options": [
@@ -340,7 +342,10 @@ def readable_field(element, table, marked):
         if not value:
             continue
         if not marked or node.find_parent(class_="font-cxsecret") is not None:
-            chars = [table.get(ord(char), char) for char in value]
+            chars = [
+                table.get(ord(char), None if unicodedata.category(char) == "Co" else char)
+                for char in value
+            ]
             if None in chars:
                 return None
             value = "".join(chars)

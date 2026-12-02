@@ -120,6 +120,16 @@ class CliControlsTest(unittest.TestCase):
         )
         bank.assert_not_called()
 
+    def test_single_chapter_action_never_falls_back_to_a_whole_course(self):
+        fields = {"courses": ["12-21"], "startChapter": "9"}
+        with patch.object(StudyManager, "start", return_value={"state": "running"}) as start:
+            self.assertEqual(self.post("study/chapter", {"courses": ["12-21"]}).status_code, 400)
+            start.assert_not_called()
+            self.assertEqual(self.post("study/chapter", fields).status_code, 201)
+            self.assertTrue(start.call_args.args[2]["only_chapter"])
+            self.assertEqual(self.post("study", fields).status_code, 201)
+            self.assertFalse(start.call_args.args[2]["only_chapter"])
+
     def test_readable_practice_uses_cli_glyphs_and_preserves_draft_values(self):
         from api.cxsecret_font import fonthash_dao
 
@@ -152,9 +162,8 @@ class CliControlsTest(unittest.TestCase):
         known = QUESTIONS.replace("作品名称？", '读 <span class="font-cxsecret">&#xE000;</span>')
         known = known.replace("甲", '<b class="font-cxsecret">&#xE000;</b>')
         page = Mock(text=style + known)
-        self.enterContext(patch.object(self.catalog, "cards", return_value=[
-            ([{"type": "workid", "jobid": "example"}], {})
-        ]))
+        job = {"type": "workid", "jobid": "example"}
+        self.enterContext(patch.object(self.catalog, "cards", return_value=[([job], {})]))
         self.enterContext(patch.object(self.catalog, "work_page", return_value=page))
         route = "/api/courses/12-21/chapters"
         self.client.get(route, headers=HEADERS)
@@ -176,6 +185,26 @@ class CliControlsTest(unittest.TestCase):
         self.assertEqual(decoded, question)
         self.assertNotIn("readable", fallback)
         self.assertEqual(result["fonts"][fallback["font"]], encoded)
+
+        page.text += known.replace('data="7"', 'data="10"').replace("&#xE000;", "&#xE123;")
+        self.assertNotIn("readable", review()["questions"][-1])
+
+        from webui_github_bank import normalized
+
+        self.post("courses/12-21/quiz-settings", {"tiku": {"provider": "GitHubWeBan"}})
+        with patch("webui_github_bank.load_index", return_value={
+            (normalized("读 安"), "single"): {normalized("安")},
+        }) as index:
+            endpoint = "courses/12-21/chapters/9/suggestions"
+            self.assertEqual(self.post(endpoint, {}).json, {"answers": {}, "total": 0})
+            index.assert_not_called()
+            job["passed"] = True
+            response = self.post(endpoint, {}).json
+            self.assertEqual(response, {
+                "total": 1, "answers": {
+                    question["id"]: {**question["readable"], "indexes": [0]},
+                },
+            })
 
     def test_official_views_and_activity_list(self):
         owner = {"owner": self.owner}

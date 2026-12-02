@@ -96,6 +96,15 @@ class StudyModesTest(unittest.TestCase):
             ["pending", "success"],
         )
 
+    def test_run_only_selected_chapter(self):
+        self.cfg.update(start_chapter="1", only_chapter=True)
+        with patch("webui_study.run_chapter") as run_chapter:
+            task = Task("script")
+            run(task, self.catalog, ["12-21"], self.cfg)
+        self.assertEqual(task.total, 1)
+        run_chapter.assert_called_once()
+        self.assertEqual(run_chapter.call_args.args[4]["id"], "1")
+
     def test_visited_script_chapter_still_processes_unconfirmed_quiz(self):
         from webui_study import run_chapter
 

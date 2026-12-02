@@ -50,6 +50,9 @@ export default function Study({ account, initialCourse }) {
     [busy, setBusy] = useState(false),
     [error, fail] = useState(null);
   const [ready, setReady] = useState(false);
+  const [tab, setTab] = useState("queue");
+  const idDetails = useRef(null);
+  const idInput = useRef(null);
   const epoch = useRef(0);
   const single = keys.length === 1 ? keys[0] : null;
   const [from, startFrom] = useState(null);
@@ -93,6 +96,21 @@ export default function Study({ account, initialCourse }) {
     };
   }, []);
   const active = job && !terminal.includes(job.state);
+  const selectedChapter =
+    from?.course === single
+      ? directory.data?.find((p) => p.id === from.id && !p.locked)
+      : null;
+  function settingsButton(label, tab, control) {
+    return (
+      <Button
+        size="small"
+        disabled={!profile}
+        onClick={() => open({ tab, control })}
+      >
+        {label}
+      </Button>
+    );
+  }
   async function editCourse(course) {
     setBusy(true);
     fail(null);
@@ -146,20 +164,23 @@ export default function Study({ account, initialCourse }) {
     }
   }
   async function control(op, lane) {
+    const starting = op === "start" || op === "chapter";
     ++epoch.current;
     setBusy(true);
     fail(null);
     try {
       setJob(
         await api(
-          op === "start"
-            ? "study"
+          starting
+            ? op === "chapter"
+              ? "study/chapter"
+              : "study"
             : "study/" +
                 job.id +
                 "/" +
                 (lane ? "lanes/" + lane.id + "/" : "") +
                 op,
-          op === "start"
+          starting
             ? {
                 courses: keys,
                 ...(single && from?.course === single
@@ -201,7 +222,7 @@ export default function Study({ account, initialCourse }) {
         <Button
           icon={<SettingOutlined />}
           disabled={!profile}
-          onClick={() => open(true)}
+          onClick={() => open({ tab: "course" })}
         >
           学习设置
         </Button>
@@ -232,10 +253,11 @@ export default function Study({ account, initialCourse }) {
           >
             全选当前列表
           </Checkbox>
-          <details>
+          <details ref={idDetails}>
             <summary>按 CLI 课程 ID 选择</summary>
             <Space.Compact block>
               <Input
+                ref={idInput}
                 aria-label="课程 ID 列表"
                 placeholder="多个 ID 用逗号分隔，或输入 all"
                 disabled={!!active}
@@ -316,6 +338,8 @@ export default function Study({ account, initialCourse }) {
         </section>
         <section className="panel study-main">
           <Tabs
+            activeKey={tab}
+            onChange={setTab}
             items={[
               {
                 key: "queue",
@@ -535,14 +559,25 @@ export default function Study({ account, initialCourse }) {
                     <div className="study-actions">
                       <Space wrap>
                         {!active ? (
-                          <Button
-                            type="primary"
-                            disabled={!ready || !keys.length || !profile}
-                            loading={busy}
-                            onClick={() => control("start")}
-                          >
-                            开始学习
-                          </Button>
+                          <>
+                            <Button
+                              type="primary"
+                              disabled={!ready || !keys.length || !profile}
+                              loading={busy}
+                              onClick={() => control("start")}
+                            >
+                              开始学习
+                            </Button>
+                            {selectedChapter && (
+                              <Button
+                                disabled={!ready || !profile}
+                                loading={busy}
+                                onClick={() => control("chapter")}
+                              >
+                                只运行所选章节
+                              </Button>
+                            )}
+                          </>
                         ) : (
                           <>
                             {job.state === "running" && (
@@ -586,54 +621,141 @@ export default function Study({ account, initialCourse }) {
               },
               {
                 key: "cli",
-                label: "CLI 功能对照",
+                label: "CLI 功能",
                 children: (
                   <dl className="cli-features">
                     {[
                       [
                         "登录和配置（-u、-p、--use-cookies、-c）",
                         "登录页支持手机号、密码或本机 Cookie。学习设置可导入 config.ini，也可选择其他 INI。",
+                        settingsButton("导入 CLI 配置", "course", "import-cli"),
                       ],
                       [
                         "选课（-l、--list）",
                         "输入课程 ID，同课多个班级会一起选中；单独输入 all 或 * 可选择全部。点击开始学习才会启动。",
+                        <Button
+                          size="small"
+                          disabled={!!active}
+                          onClick={() => {
+                            idDetails.current.open = true;
+                            idInput.current.focus();
+                          }}
+                        >
+                          按 ID 选课
+                        </Button>,
                       ],
                       [
                         "音视频、倍速和并发（-s、-j）",
                         "学习设置 → 课程可选播放器倍速和同时学习的章节数。进度取自官方播放器。",
+                        settingsButton(
+                          "配置播放与并发",
+                          "course",
+                          "study-mode",
+                        ),
                       ],
                       [
                         "未开放章节（-a、--retry-interval）",
                         "学习设置 → 课程可选等待、重试或跳过，并设置重试间隔。",
+                        settingsButton(
+                          "设置重试策略",
+                          "course",
+                          "study-notopen_action",
+                        ),
                       ],
                       [
                         "测验和保护字体",
-                        "课程题库设置可选 Provider、顺序、覆盖率、暂存或提交。受保护题文可在本章练习中按原字形阅读，正式答题在学习通完成。",
+                        "已完成的测验可用题库填写练习。正式测验使用课程的暂存、提交和回执设置，待作答的保护字体测验在官网提交。",
+                        <Space wrap>
+                          {selectedChapter ? (
+                            <Button
+                              size="small"
+                              onClick={() =>
+                                showReview({
+                                  course: single,
+                                  chapter: selectedChapter.id,
+                                  title: selectedChapter.title,
+                                })
+                              }
+                            >
+                              打开所选章节测验
+                            </Button>
+                          ) : (
+                            <Button size="small" href="#courses">
+                              选择章节测验
+                            </Button>
+                          )}
+                          {single ? (
+                            <Button
+                              size="small"
+                              disabled={busy}
+                              onClick={() =>
+                                editCourse(
+                                  account.courses.find((c) => c.key === single),
+                                )
+                              }
+                            >
+                              本课程题库
+                            </Button>
+                          ) : (
+                            settingsButton("默认题库", "bank")
+                          )}
+                        </Space>,
                       ],
                       [
                         "手动输入、错题重做",
                         "章节复习支持逐题和批量输入；播放器模式可配置使用官网重做按钮和最多重做次数。",
+                        <Space wrap>
+                          {settingsButton("设置手动输入", "bank")}
+                          {settingsButton(
+                            "设置错题重做",
+                            "course",
+                            profile?.settings.study.mode === "script"
+                              ? "study-mode"
+                              : "study-work_redo_enabled",
+                          )}
+                        </Space>,
                       ],
                       [
                         "文档、阅读和直播",
                         "从章节目录打开对应的官方内容。需要本人处理的任务会显示在任务页。",
+                        <Button size="small" href="#courses">
+                          打开课程目录
+                        </Button>,
                       ],
                       [
                         "签到（--auto-sign）",
                         "开始前检查进行中的签到，并提示本人在学习通完成。",
+                        <Button size="small" onClick={() => setTab("onsite")}>
+                          查看签到活动
+                        </Button>,
                       ],
                       [
                         "章节访问次数（-lc / --add-learning-count、-tc / --target-count）",
                         "可以从目录打开章节重读。按目标次数自动制造访问记录未接入。",
+                        <Button size="small" href="#courses">
+                          选择章节重读
+                        </Button>,
                       ],
                       [
                         "通知、调试和帮助（-v、--debug、-h）",
                         "学习设置可配置通知和详细日志。运行记录保存章节结果，本页可查 CLI 选项对应的入口。",
+                        <Space wrap>
+                          {settingsButton("配置通知", "notice")}
+                          {settingsButton(
+                            "设置详细日志",
+                            "course",
+                            "study-verbose",
+                          )}
+                          <Button size="small" href="#runs">
+                            运行记录
+                          </Button>
+                        </Space>,
                       ],
-                    ].map(([key, value]) => (
+                    ].map(([key, value, controls]) => (
                       <div key={key}>
                         <dt>{key}</dt>
                         <dd>{value}</dd>
+                        <dd>{controls}</dd>
                       </div>
                     ))}
                   </dl>
@@ -721,6 +843,8 @@ export default function Study({ account, initialCourse }) {
       )}
       {edit && profile && (
         <StudySettings
+          initialTab={edit.tab}
+          initialControl={edit.control}
           profile={profile}
           close={() => open(false)}
           saved={(data) => {

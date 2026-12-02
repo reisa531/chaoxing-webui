@@ -273,32 +273,44 @@ def create_app(
             client = item["catalog"]
             fields = profiles.load(client.owner, profile_folder, key)["tiku"]
             questions = [
-                q for q in client.review(key, chapter)["questions"] if not q.get("font")
+                q for q in client.review(key, chapter)["questions"]
+                if not q.get("font") or (q.get("completedReview") and q.get("readable"))
             ]
         if not questions:
             return {"answers": {}, "total": 0}
         bank = profiles.answer_service(fields)
         if not bank:
             raise CatalogError("请先在学习设置中选择一个题库或模型。", 400)
-        inputs = [{**q, "options": "\n".join(q["options"])} for q in questions]
+        inputs = []
+        for q in questions:
+            text = q.get("readable", q)
+            inputs.append({
+                "id": q["id"], "type": q["type"], "title": text["title"],
+                "options": "\n".join(text["options"]),
+            })
         answers = bank.query_all(inputs, query_delay=float(fields["delay"]))
         found = {}
         for q, answer in zip(questions, answers):
             if not answer:
                 continue
+            readable = q.get("readable")
             if q["type"] in ("single", "multiple", "judgement"):
-                choices = q["options"] or (
+                choices = (readable or q)["options"] or (
                     ["正确", "错误"] if q["type"] == "judgement" else []
                 )
                 ids = choice_indexes(str(answer), choices, q["type"], bank)
-                if ids:
+                if not ids:
+                    continue
+                if readable:
+                    found[q["id"]] = {**readable, "indexes": ids}
+                else:
                     found[q["id"]] = (
                         [choices[i] for i in ids]
                         if q["type"] == "multiple"
                         else choices[ids[0]]
                     )
             else:
-                found[q["id"]] = str(answer)
+                found[q["id"]] = {**readable, "text": str(answer)} if readable else str(answer)
         return {"answers": found, "total": len(questions)}
 
     @app.route("/api/study/settings", methods=["GET", "POST"])
@@ -364,6 +376,7 @@ def create_app(
             client.owner, profile_folder, content=fields.get("content"), catalog=client
         )
 
+    @app.post("/api/study/chapter", endpoint="start_single_chapter")
     @app.route("/api/study", methods=["GET", "POST"])
     def study_session():
         item = connected()
@@ -377,6 +390,9 @@ def create_app(
                 raise CatalogError("至少开启课程播放或章节测验中的一项。", 400)
             keys = fields.get("courses")
             start = fields.get("startChapter")
+            single_chapter = request.endpoint == "start_single_chapter"
+            if single_chapter and start is None:
+                raise CatalogError("单章任务需要选择一个章节。", 400)
             if start is not None:
                 if (
                     not isinstance(start, str)
@@ -386,6 +402,7 @@ def create_app(
                 ):
                     raise CatalogError("起始章节需要属于一门已选择的课程。", 400)
                 cfg["start_chapter"] = start
+                cfg["only_chapter"] = single_chapter
             if isinstance(keys, list) and all(
                 isinstance(k, str) and k in client.courses for k in keys
             ):
