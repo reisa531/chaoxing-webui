@@ -6,13 +6,14 @@ import {
   Empty,
   Input,
   Progress,
+  Select,
   Space,
   Spin,
   Tabs,
   Tag,
 } from "antd";
 import { PlayCircleOutlined, SettingOutlined } from "@ant-design/icons";
-import { api, OfficialButton, Problem } from "./shared";
+import { api, OfficialButton, Problem, useLoad } from "./shared";
 import StudySettings, { banks } from "./StudySettings";
 const states = {
   running: "运行中",
@@ -42,6 +43,16 @@ export default function Study({ account, initialCourse }) {
     [error, fail] = useState(null);
   const [ready, setReady] = useState(false);
   const epoch = useRef(0);
+  const single = keys.length === 1 ? keys[0] : null;
+  const [from, startFrom] = useState(null);
+  const directory = useLoad(
+    (signal) =>
+      single
+        ? api("courses/" + single + "/chapters", undefined, signal)
+        : Promise.resolve([]),
+    [single],
+  );
+
   const [courseEditor, setCourseEditor] = useState(null);
   useEffect(() => {
     const ctl = new AbortController();
@@ -114,7 +125,12 @@ export default function Study({ account, initialCourse }) {
                 (lane ? "lanes/" + lane.id + "/" : "") +
                 op,
           op === "start"
-            ? { courses: keys }
+            ? {
+                courses: keys,
+                ...(single && from?.course === single
+                  ? { startChapter: from.id }
+                  : {}),
+              }
             : lane
               ? { current: lane.current }
               : {},
@@ -203,7 +219,7 @@ export default function Study({ account, initialCourse }) {
                   <Button
                     type="link"
                     size="small"
-                    disabled={busy || active || !profile}
+                    disabled={busy || !profile}
                     onClick={() => editCourse(c)}
                     aria-label={c.title + "的题库设置"}
                   >
@@ -213,6 +229,26 @@ export default function Study({ account, initialCourse }) {
               </div>
             ))}
           </div>
+          {single && !active && (
+            <>
+              <label htmlFor="start-chapter">起始章节</label>
+              <Select
+                id="start-chapter"
+                aria-label="起始章节"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="从课程目录开始"
+                value={from?.course === single ? from.id : undefined}
+                loading={directory.loading}
+                options={(directory.data || [])
+                  .filter((p) => !p.locked)
+                  .map((p) => ({ value: p.id, label: p.title }))}
+                onChange={(id) => startFrom(id ? { id, course: single } : null)}
+              />
+              <Problem error={directory.error} />
+            </>
+          )}
           {!matches.length && (
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -249,7 +285,12 @@ export default function Study({ account, initialCourse }) {
                                   : "default"
                             }
                           >
-                            {states[job.state]}
+                            {job.state === "running" &&
+                            job.holds?.length &&
+                            (!job.lanes?.length ||
+                              job.holds.length === job.lanes.length)
+                              ? "等待学习通确认"
+                              : states[job.state]}
                           </Tag>
                         </div>
                         <p>
@@ -328,7 +369,9 @@ export default function Study({ account, initialCourse }) {
                               )}
                               <Button
                                 size="small"
-                                disabled={busy || job.state !== "running"}
+                                disabled={
+                                  busy || lane.strict || job.state !== "running"
+                                }
                                 onClick={() => control("skip", lane)}
                               >
                                 跳过本章
@@ -336,6 +379,29 @@ export default function Study({ account, initialCourse }) {
                             </div>
                           );
                         })}
+                        {job.holds?.map((h) => (
+                          <Alert
+                            key={h.course + "-" + h.chapter}
+                            type="warning"
+                            showIcon
+                            title={"等待学习通确认 · " + h.title}
+                            description={
+                              <>
+                                {h.reason} 每 30 秒自动核对。
+                                <OfficialButton
+                                  size="small"
+                                  type="link"
+                                  owner={account.owner}
+                                  course={h.course}
+                                  chapter={h.chapter}
+                                  loadDirectory
+                                >
+                                  打开本章
+                                </OfficialButton>
+                              </>
+                            }
+                          />
+                        ))}
                         {!!job.pendingItems?.length && (
                           <details>
                             <summary>
@@ -407,7 +473,7 @@ export default function Study({ account, initialCourse }) {
                                 继续
                               </Button>
                             )}
-                            {job.current && (
+                            {job.current && !job.strict && (
                               <Button
                                 disabled={busy || job.state === "stopping"}
                                 onClick={() => control("skip")}

@@ -203,6 +203,23 @@ class NativeBrowserTest(unittest.TestCase):
                 self.assertTrue(self.page.locator("input").nth(1).is_checked())
                 self.assertFalse(self.page.locator("input").nth(0).is_checked())
 
+    def test_quiz_error_and_question_text_cannot_acknowledge_submission(self):
+        from webui_study import NeedsAttention
+
+        self.page.set_content("""<div class="singleQuesId"><div class="TiMu" data="0">
+          <div class="Zy_TItle">提交成功</div><ul><li><label><input type="radio">A. 示例</label></li></ul></div></div>
+          <button onclick="window.clicks=(window.clicks||0)+1;document.querySelector('output').textContent='未提交成功'">提交</button><output></output>""")
+        bank = Mock(true_list=[], false_list=[])
+        bank.query_all.return_value = ["A"]
+        with self.assertRaises(NeedsAttention):
+            perform_quiz(
+                self.page.main_frame,
+                Task("quiet"),
+                bank,
+                {"delay": "0", "cover_rate": "1", "submit": "true"},
+            )
+        self.assertEqual(self.page.evaluate("window.clicks"), 1)
+
     def test_real_audio_reaches_end(self):
         buf = io.BytesIO()
         with wave.open(buf, "wb") as audio:

@@ -69,6 +69,7 @@ def defaults():
     ini.read(TEMPLATE, encoding="utf8")
     bank = dict(ini["tiku"])
     bank["provider"] = "TikuManual"
+    bank["wait_for_receipt"] = "false"
     return {
         "study": dict(STUDY),
         "tiku": bank,

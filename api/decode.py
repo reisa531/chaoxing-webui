@@ -188,6 +188,8 @@ def decode_course_card(html_text: str, *, include_passed_work: bool = False) -> 
 
     # 处理所有附件任务
     cards = cards_data.get("attachments", [])
+    if include_passed_work:
+        job_info["mediaCompleted"] = [c.get("isPassed") is True for c in cards if c.get("type", "").lower() in ("video", "audio")]
     job_list = _process_attachment_cards(cards, include_passed_work=include_passed_work)
 
     return job_list, job_info
@@ -235,7 +237,7 @@ def _process_attachment_cards(cards: List[Dict[str, Any]], *, include_passed_wor
         # 跳过已通过的任务
         if card.get("isPassed", False):
             if include_passed_work and card.get("type", "").lower() == "workid":
-                job_list.append(_process_work_task(card))
+                job_list.append({**_process_work_task(card), "passed": card.get("isPassed") is True})
             continue
 
         # 处理无job字段的特殊任务

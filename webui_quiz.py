@@ -190,11 +190,23 @@ def perform_quiz(frame, task, bank, fields, previous=None):
         task.attend("当前题目需要在官方章节核对。")
         return "manual"
     task.checkpoint()
-    expected = re.compile(
+    terms = (
         r"提交成功|已提交|作业已完成|测验已完成|Successfully submitted|Submitted successfully"
         if submit
         else r"暂存成功|保存成功|已保存|已暂存|Saved successfully"
     )
+    expected = re.compile(r"^\s*(?:" + terms + r")[。.!！]?\s*$", re.IGNORECASE)
+
+    def acknowledged():
+        return any(
+            node.is_visible()
+            and node.evaluate("e => !e.closest('.singleQuesId,button,a')")
+            for node in frame.get_by_text(expected).all()
+        )
+
+    if acknowledged():
+        task.attend("操作前页面已有结果提示，请核对本章提交状态。")
+        return "manual"
 
     def handle_dialog(dialog):
         if (
@@ -214,7 +226,7 @@ def perform_quiz(frame, task, bank, fields, previous=None):
         end = time.monotonic() + 4
         while time.monotonic() < end and not frame.is_detached():
             task.checkpoint()
-            if has_feedback(frame, expected):
+            if acknowledged():
                 task.note("课程页面显示已" + verb)
                 return "submitted" if submit else "saved"
             dialog = frame.get_by_role("dialog").filter(

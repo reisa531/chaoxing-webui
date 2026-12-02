@@ -164,6 +164,37 @@ class Catalog:
                 raise CatalogError("学习通尚未开放此章节。", 403)
             yield jobs, info
 
+    def media_completed(self, key, chapter):
+        flags = [
+            flag
+            for _, info in self.cards(
+                self.course(key), chapter, include_passed_work=True
+            )
+            for flag in info.get("mediaCompleted", [])
+        ]
+        return bool(flags) and all(flags)
+
+    def chapter_confirmed(self, key, chapter, *, expect_quiz):
+        point = next((p for p in self.contents(key) if p["id"] == chapter), None)
+        if (
+            not point
+            or not point["visited"]
+            or point["locked"]
+            or point.get("pendingCount")
+        ):
+            return False
+        found_quiz = False
+        for jobs, _ in self.cards(self.course(key), chapter, include_passed_work=True):
+            for job in jobs:
+                if (
+                    job["type"] != "workid"
+                    or not job.get("jobid")
+                    or job.get("passed") is not True
+                ):
+                    return False
+                found_quiz = True
+        return found_quiz or not expect_quiz
+
     def work_page(self, c, chapter, job, info):
         job_id = str(job["jobid"])
         args = {

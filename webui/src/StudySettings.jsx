@@ -11,7 +11,7 @@ import {
   Switch,
   Tabs,
 } from "antd";
-import { api, Problem } from "./shared";
+import { api, Problem, useLoad } from "./shared";
 
 const names = {
   mode: "学习模式",
@@ -27,6 +27,7 @@ const names = {
   quiz: "处理章节测验",
   check_llm_connection: "启动时检查模型连接",
   submit: "达到覆盖率后提交",
+  wait_for_receipt: "学习通确认完成后再进入本课下一章",
   cover_rate: "提交所需覆盖率（0–1）",
   delay: "题目查询间隔（秒）",
   tokens: "题库 Token（多个用逗号分隔）",
@@ -75,6 +76,7 @@ const bools = new Set([
   "check_sign",
   "check_llm_connection",
   "submit",
+  "wait_for_receipt",
   "likeapi_search",
   "likeapi_vision",
   "likeapi_retry",
@@ -125,6 +127,47 @@ export default function StudySettings({ profile, close, saved, course }) {
   const [changes, change] = useState({});
   const [error, setError] = useState(null),
     [busy, setBusy] = useState(false);
+  const discoveryPath = course
+    ? "courses/" + course.key + "/providers"
+    : "study/providers";
+  const [revision, refresh] = useState(0);
+  const discovery = useLoad(
+    (signal) => api(discoveryPath, undefined, signal),
+    [discoveryPath, revision],
+  );
+  const [models, setModels] = useState({});
+  const [testing, setTesting] = useState(null);
+  async function fetchModels(provider) {
+    setTesting(provider);
+    setError(null);
+    try {
+      const data = await api(discoveryPath + "?models=" + provider);
+      setModels((prev) => ({ ...prev, [provider]: data.models }));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setTesting(null);
+    }
+  }
+  function useLocalModel(name) {
+    update(
+      "tiku",
+      "provider",
+      [
+        ...new Set([
+          ...cfg.tiku.provider
+            .split(",")
+            .filter((p) => p && p !== "TikuManual"),
+          "AI",
+          ...cfg.tiku.provider.split(",").filter((p) => p === "TikuManual"),
+        ]),
+      ].join(","),
+    );
+    update("tiku", "endpoint", discovery.data.ollama.endpoint);
+    update("tiku", "key", "ollama");
+    update("tiku", "http_proxy", "");
+    update("tiku", "model", name);
+  }
   function update(section, key, v) {
     const value = String(v);
     set((prev) => ({ ...prev, [section]: { ...prev[section], [key]: value } }));
@@ -350,6 +393,98 @@ export default function StudySettings({ profile, close, saved, course }) {
                       </a>
                     </p>
                   )}
+                  <div className="provider-discovery">
+                    <div className="section-heading">
+                      <strong>自动检测</strong>
+                      <Button
+                        size="small"
+                        loading={discovery.loading}
+                        onClick={() => refresh((v) => v + 1)}
+                      >
+                        重新检测
+                      </Button>
+                    </div>
+                    <Problem error={discovery.error} />
+                    {discovery.data && (
+                      <>
+                        {Object.entries(discovery.data.sources)
+                          .filter(
+                            ([name, info]) =>
+                              pick.includes(name) ||
+                              info.status === "verified" ||
+                              info.status === "configured",
+                          )
+                          .map(([name, info]) => (
+                            <p key={name}>
+                              {banks[name]} ·{" "}
+                              {info.status === "missing"
+                                ? "待保存：" +
+                                  info.missing.map((k) => names[k]).join("、")
+                                : {
+                                    configured: "已保存所需字段",
+                                    verified: "本机文件校验通过",
+                                    invalid: "文件校验失败",
+                                    download: "首次使用时下载",
+                                    manual: "人工输入",
+                                  }[info.status]}
+                            </p>
+                          ))}
+                        <Form.Item label="本机 Ollama">
+                          {discovery.data.ollama.models.length ? (
+                            <Select
+                              aria-label="使用本机 Ollama 模型"
+                              placeholder="选择模型并填入兼容 API 配置"
+                              value={undefined}
+                              options={discovery.data.ollama.models.map(
+                                (value) => ({ value, label: value }),
+                              )}
+                              onChange={useLocalModel}
+                            />
+                          ) : discovery.data.ollama.status === "connected" ? (
+                            "服务可连接，尚未安装模型"
+                          ) : (
+                            "未检测到本机服务"
+                          )}
+                        </Form.Item>
+                      </>
+                    )}
+                    {pick
+                      .filter((p) => p === "AI" || p === "SiliconFlow")
+                      .map((p) => (
+                        <div key={p}>
+                          <Button
+                            size="small"
+                            loading={testing === p}
+                            disabled={!!testing || !!changes.tiku}
+                            onClick={() => fetchModels(p)}
+                          >
+                            检测已保存的{banks[p]}模型列表
+                          </Button>
+                          {models[p] &&
+                            (models[p].length ? (
+                              <Select
+                                showSearch
+                                aria-label={banks[p] + "可用模型"}
+                                placeholder="选择可用模型"
+                                value={undefined}
+                                options={models[p].map((value) => ({
+                                  value,
+                                  label: value,
+                                }))}
+                                onChange={(value) =>
+                                  update(
+                                    "tiku",
+                                    p === "AI" ? "model" : "siliconflow_model",
+                                    value,
+                                  )
+                                }
+                              />
+                            ) : (
+                              <small>服务返回了空模型列表</small>
+                            ))}
+                        </div>
+                      ))}
+                  </div>
                   {providerFields
                     .filter(([list]) =>
                       pick.some((p) => list.split(" ").includes(p)),
@@ -357,6 +492,7 @@ export default function StudySettings({ profile, close, saved, course }) {
                     .map(([, ks]) => fields("tiku", ks))}
                   {fields("tiku", [
                     "submit",
+                    ...(cfg.tiku.submit === "true" ? ["wait_for_receipt"] : []),
                     "cover_rate",
                     "delay",
                     "true_list",

@@ -34,7 +34,11 @@ The player opens chapters through the official course catalogue. Background queu
 
 Each course row in **学习任务** shows its question banks and submission threshold. Open **题库设置** to change provider order, credentials or submission for that course. **恢复账号默认设置** restores inheritance from the account settings. **GitHub 安全微伴题库** downloads a SHA-256-verified JSON file to `saves/question-banks/` and matches single- and multiple-choice questions locally by title, type and option text. The dataset covers WeBan material. Chaoxing course coverage varies. [Pinned WeBan data](https://github.com/hangone/WeBan/blob/e907e6150f374fddde44baed558c23c746f70891/answer/answer.json) · [GPL-3.0 license](https://github.com/hangone/WeBan/blob/e907e6150f374fddde44baed558c23c746f70891/LICENSE)
 
-In **学习设置 → 课程**, **同时学习的章节数** sets the number of concurrent chapters in background modes from 1 to 8. The default is 1. Concurrent players share a Firefox session. Each active chapter shows its elapsed media time or quiz lookup count. Pause, resume and stop apply to the queue. Each chapter has its own skip button. Player interruptions and quizzes with protected text appear under **待处理事项**.
+In **学习设置 → 课程**, **同时学习的章节数** sets the number of concurrent chapters in background modes from 1 to 8. The default is 1. Concurrent players share a Firefox session. Each active chapter shows its elapsed media time or quiz lookup count. Pause, resume and stop apply to the queue. In the default queue, each chapter has a skip button and manual steps appear under **待处理事项**.
+
+Enable **学习通确认完成后再进入本课下一章** alongside automatic submission in the course's **题库设置** to run that course in order. Other selected courses can still run concurrently. A submission receipt lets the queue advance after the chapter's other work finishes. An interruption holds the current chapter and the queue rechecks its official completion status every 30 seconds. Select **起始章节** to start a single-course queue at a specific chapter.
+
+Opening settings verifies the cached question bank, checks saved provider fields and discovers installed Ollama models. Select a local model to fill the compatible API settings, then save. The model list button reads available model names from a saved compatible API or SiliconFlow endpoint.
 
 Local practice supports bulk input and question-bank suggestions. Account-specific settings and service credentials are stored under `saves/webui-settings/`, with owner-only file permissions on POSIX. External question banks receive the questions and options when queried.
 

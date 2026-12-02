@@ -738,3 +738,13 @@ h3 {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+.provider-discovery {
+  margin-bottom: 18px;
+}
+.provider-discovery p {
+  margin: 6px 0;
+}
+.provider-discovery .ant-form-item {
+  margin: 12px 0;
+}

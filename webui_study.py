@@ -9,6 +9,8 @@ from threading import Condition, Lock, Thread
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+import requests
+
 from api.base import Chaoxing
 from api.process import pending_sign_activities
 from api.run_history import RunHistory
@@ -57,6 +59,10 @@ class Task:
         self.current = ""
         self.events = []
         self.lanes = []
+        self.hold = None
+        self.strict = False
+        self.expect_quiz = False
+        self.submitted = False
         self.quiz = None
         self.total = self.processed = self.skipped = self.failed = 0
         self.media = None
@@ -68,6 +74,8 @@ class Task:
             result = {
                 "id": self.id,
                 "quiz": self.quiz,
+                "strict": self.strict,
+                "holds": [self.hold] if self.hold else [],
                 "mode": self.mode,
                 "pending": self.pending,
                 "pendingItems": list(self.pending_items),
@@ -87,7 +95,15 @@ class Task:
             result["lanes"] = [
                 {
                     k: lane[k]
-                    for k in ("id", "current", "detail", "playback", "quiz", "state")
+                    for k in (
+                        "id",
+                        "current",
+                        "detail",
+                        "playback",
+                        "quiz",
+                        "state",
+                        "strict",
+                    )
                 }
                 for lane in lanes
                 if lane["current"]
@@ -95,6 +111,7 @@ class Task:
             for lane in lanes:
                 for k in ("mediaFinished", "pending", "processed", "skipped", "failed"):
                     result[k] += lane[k]
+                result["holds"].extend(lane["holds"])
                 result["pendingItems"].extend(lane["pendingItems"])
             return result
 
@@ -117,7 +134,7 @@ class Task:
                 self.state = "paused"
             elif op == "resume" and self.state in ("paused", "waiting"):
                 self.state = "running"
-            elif op == "skip" and self.current:
+            elif op == "skip" and self.current and not self.strict:
                 self.command = "skip"
                 self.state = "running"
             else:
@@ -156,7 +173,7 @@ class Task:
 
     def attend(self, message):
         self.checkpoint()
-        if self.mode != "desktop":
+        if self.mode != "desktop" or self.strict:
             raise NeedsAttention(message)
         with self.condition:
             if self.state == "stopping":
@@ -305,6 +322,28 @@ def needs_attention(frames):
     )
 
 
+def playback_interruption(frame, sample):
+    position = int(sample["position"])
+    timecode = f"{position // 60}:{position % 60:02d}"
+    visible = frame.locator("body").inner_text(timeout=2000)
+    for pattern, reason in (
+        (r"人脸识别|身份验证|验证码|安全验证", "播放器显示了验证提示"),
+        (
+            r"其他设备正在播放|其他窗口正在播放|已有视频正在播放",
+            "播放器提示有其他播放会话",
+        ),
+        (r"请先作答|请完成答题|提交答案|Submit Answer", "播放器显示了视频内答题提示"),
+        (r"网络错误|网络异常|网络连接失败|network error", "播放器显示了网络错误"),
+    ):
+        if re.search(pattern, visible, re.IGNORECASE):
+            return f"{timecode} · {reason}。"
+    if sample["error"]:
+        return f"{timecode} · 官方播放器报告媒体错误（代码 {sample['error']}）。"
+    if sample["buffering"]:
+        return f"{timecode} · 官方播放器缓冲超过一分钟。"
+    return f"{timecode} · 官方播放器暂停，页面未显示具体原因。"
+
+
 def play_media(player, task, speed):
     task.media = player
     try:
@@ -344,7 +383,7 @@ def play_media(player, task, speed):
             task.checkpoint()
             sample = player.evaluate("""e => ({position:e.currentTime,
                 duration:Number.isFinite(e.duration) ? e.duration : null, rate:e.playbackRate,
-                buffering:e.readyState<3, muted:e.muted, paused:e.paused, ended:e.ended, error:!!e.error})""")
+                buffering:e.readyState<3, muted:e.muted, paused:e.paused, ended:e.ended, error:e.error?.code || 0})""")
             task.update_playback(sample)
             if sample["ended"]:
                 break
@@ -353,14 +392,15 @@ def play_media(player, task, speed):
                 if position != last_position:
                     last_position, last_progress = position, time.monotonic()
                 elif time.monotonic() - last_progress > 60:
-                    raise NeedsAttention("播放器连续一分钟没有进度")
+                    raise NeedsAttention(
+                        playback_interruption(frame, sample)
+                        if sample["paused"] or sample["buffering"]
+                        else "官方播放器连续一分钟没有进度。"
+                    )
             if sample["error"]:
-                raise CatalogError("课程播放器报告错误。")
+                raise CatalogError(playback_interruption(frame, sample))
             if sample["paused"] and not sample["buffering"]:
-                position = int(sample["position"])
-                task.attend(
-                    f"官方播放器在 {position // 60}:{position % 60:02d} 暂停，请在原章节查看。"
-                )
+                task.attend(playback_interruption(frame, sample))
             task.delay(0.6)
         with task.condition:
             task.media_finished += 1
@@ -429,6 +469,11 @@ def study_view(page, task, bank, config, expected=None):
         + ",iframe[src*=document]:visible,iframe[src*=read]:visible"
     )
     frames = wait_for_content(page, task, selector)
+    if task.strict and expected is None:
+        frames = sorted(
+            (f for f in frames if not f.is_detached()),
+            key=lambda f: not f.locator(MEDIA).count(),
+        )
     handled = False
     for f in frames:
         if f.is_detached():
@@ -444,6 +489,7 @@ def study_view(page, task, bank, config, expected=None):
             and not f.is_detached()
             and f.locator(QUESTIONS).count()
         ):
+            task.expect_quiz = True
             attempts = set()
             if bank:
                 bank.set_work_feedback(None)
@@ -480,6 +526,7 @@ def study_view(page, task, bank, config, expected=None):
                 redo.click()
                 f.locator(QUESTIONS).first.wait_for(state="visible", timeout=5000)
                 result = perform_quiz(f, task, bank, config["tiku"], attempts)
+            task.submitted = result == "submitted"
             handled = True
     docs = any(
         f.locator(
@@ -518,6 +565,9 @@ def study_chapter(page, chapter, task, bank, config):
     if not names:
         study_view(page, task, bank, config)
         return
+    task.expect_quiz = any(re.search("测验|测试", name) for name in names)
+    if task.strict:
+        names.sort(key=lambda name: bool(re.search("测验|测试", name)))
     studied = False
     for name in names:
         task.checkpoint()
@@ -582,7 +632,20 @@ def run(task, client, keys, config):
     def read_directory(key):
         isolated = clone_catalog(client)
         try:
-            return key, isolated.contents(key)
+            points = isolated.contents(key)
+            if "start_chapter" in config:
+                pos = next(
+                    (
+                        n
+                        for n, p in enumerate(points)
+                        if p["id"] == config["start_chapter"] and not p["locked"]
+                    ),
+                    None,
+                )
+                if pos is None:
+                    raise CatalogError("起始章节不存在或尚未开放。", 400)
+                points = points[pos:]
+            return key, points
         finally:
             isolated.http.close()
 
@@ -602,14 +665,20 @@ def run(task, client, keys, config):
                 else:
                     task.defer(client.course(key)["title"], message, HOME)
     queue = SimpleQueue()
+    task.total = sum(len(points) for _, points in directories)
     for key, points in directories:
-        if task.mode != "desktop":
+        fields = config.get("course_quiz", {}).get(key, config["tiku"])
+        if strict_order(opts, fields):
+            if points:
+                queue.put((key, points))
+            continue
+        if task.mode != "desktop" and "start_chapter" not in config:
             points = sorted(
                 points, key=lambda p: (p["locked"], not p.get("pendingCount"))
             )
         for chapter in points:
-            queue.put((key, chapter))
-    task.total = queue.qsize()
+            queue.put((key, [chapter]))
+    groups = queue.qsize()
     history = RunHistory(task.total, source="webui")
 
     def consume(lane, catalog, page):
@@ -617,7 +686,7 @@ def run(task, client, keys, config):
         while True:
             lane.checkpoint()
             try:
-                key, chapter = queue.get_nowait()
+                key, chapters = queue.get_nowait()
             except Empty:
                 return
             fields = config.get("course_quiz", {}).get(key, config["tiku"])
@@ -630,23 +699,24 @@ def run(task, client, keys, config):
                         ) and not lane.lookup(provider.check_llm_connection):
                             raise CatalogError("模型连接失败，请检查服务地址和密钥。")
                 banks[key] = bank
-            run_chapter(
-                lane,
-                catalog,
-                page,
-                key,
-                chapter,
-                banks[key],
-                {**config, "tiku": fields},
-                history,
-            )
-            if lane is not task:
-                task.note(f"{chapter['title']} · {lane.detail}")
+            for chapter in chapters:
+                run_chapter(
+                    lane,
+                    catalog,
+                    page,
+                    key,
+                    chapter,
+                    banks[key],
+                    {**config, "tiku": fields},
+                    history,
+                )
+                if lane is not task:
+                    task.note(f"{chapter['title']} · {lane.detail}")
 
     try:
         if task.total:
             width = (
-                min(int(opts.get("chapter_workers", "1")), task.total)
+                min(int(opts.get("chapter_workers", "1")), groups)
                 if task.mode != "desktop"
                 else 1
             )
@@ -666,9 +736,52 @@ def run(task, client, keys, config):
     )
 
 
+def strict_order(study, fields):
+    return (
+        study["quiz"] == "true"
+        and fields["submit"] == "true"
+        and fields.get("wait_for_receipt") == "true"
+    )
+
+
+def await_confirmation(task, client, key, chapter, reason):
+    task.hold = {
+        "course": key,
+        "chapter": chapter["id"],
+        "title": task.current,
+        "reason": reason,
+    }
+    task.note(reason)
+
+    def checked():
+        isolated = clone_catalog(client)
+        try:
+            return isolated.chapter_confirmed(
+                key, chapter["id"], expect_quiz=task.expect_quiz
+            )
+        finally:
+            isolated.http.close()
+
+    try:
+        while True:
+            task.checkpoint()
+            try:
+                if task.lookup(checked):
+                    task.note("学习通已确认本章任务点完成")
+                    return
+            except (CatalogError, requests.RequestException):
+                task.note("读取学习通完成状态失败，稍后继续核对本章")
+            task.delay(30)
+    finally:
+        task.hold = None
+
+
 def run_chapter(task, client, page, key, chapter, bank, config, history):
     opts = config["study"]
     title = client.course(key)["title"]
+    task.strict = strict_order(opts, config["tiku"])
+    task.expect_quiz = False
+    task.submitted = False
     before_media = task.media_finished
     task.current = title + " · " + chapter["title"]
     task.quiz = None
@@ -688,52 +801,63 @@ def run_chapter(task, client, page, key, chapter, bank, config, history):
             if study_in_script(client, key, opened, task, bank, config) is False:
                 raise Skipped()
         else:
+            if (
+                task.strict
+                and opts["media"] == "true"
+                and opened.get("pendingCount")
+                and opts["work_redo_enabled"] == "false"
+                and client.media_completed(key, opened["id"])
+            ):
+                task.note("学习通已确认本章音视频完成，继续处理测验")
+                config = {**config, "study": {**opts, "media": "false"}}
             study_chapter(page, opened, task, bank, config)
         outcome = "success"
-        task.processed += 1
     except NeedsAttention as exc:
         outcome = "pending"
         reason = (
             "本章已有音视频播完。" if task.media_finished > before_media else ""
         ) + str(exc)
-        task.defer(
-            task.current,
-            reason,
-            chapter["url"],
-            course=key,
-            chapter=chapter["id"],
-        )
     except CatalogError as exc:
-        if task.mode != "desktop" and exc.status in (401, 403):
-            outcome = "pending"
-            reason = str(exc)
-            task.defer(
-                task.current,
-                reason,
-                chapter["url"],
-                course=key,
-                chapter=chapter["id"],
-            )
-        else:
-            outcome = "failed"
-            task.failed += 1
-            task.note(str(exc))
+        outcome = (
+            "pending"
+            if task.mode != "desktop" and exc.status in (401, 403)
+            else "failed"
+        )
+        reason = str(exc)
     except Skipped:
-        outcome = "skipped"
-        task.skipped += 1
-        task.note("已跳过当前章节")
+        outcome, reason = (
+            "skipped",
+            "已跳过当前章节" if not task.strict else "当前章节尚未开放或没有可处理内容",
+        )
     except BrowserError:
         if page is not None and page.is_closed():
             raise
         task.checkpoint()
-        outcome = "failed"
-        task.failed += 1
-        task.note("章节页面已改变或操作超时。")
+        outcome, reason = "failed", "章节页面已改变或操作超时。"
+
+    if task.strict and not (outcome == "success" and task.submitted):
+        await_confirmation(
+            task, client, key, chapter, reason or "等待学习通确认本章任务点和测验状态"
+        )
+        outcome, reason = "success", None
+    if outcome == "success":
+        task.processed += 1
+    elif outcome == "pending":
+        task.defer(
+            task.current, reason, chapter["url"], course=key, chapter=chapter["id"]
+        )
+    else:
+        if outcome == "failed":
+            task.failed += 1
+        else:
+            task.skipped += 1
+        task.note(reason)
     history.record(title, chapter["title"], outcome, reason=reason, lane=task.id)
     with task.condition:
         task.current = ""
         task.quiz = None
         task.command = None
+        task.strict = False
 
 
 def concurrent_chapters(task, client, page, width, consume):

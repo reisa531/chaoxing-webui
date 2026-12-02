@@ -14,6 +14,7 @@ from api.config import GlobalConst
 from api.run_history import recent_runs
 from webui_browser import OfficialBrowser, browser_cookies
 from webui_catalog import HOME, Catalog, CatalogError, chapter_url
+from webui_providers import discover, model_catalog
 from webui_quiz import choice_indexes
 from webui_study import StudyManager
 
@@ -298,6 +299,18 @@ def create_app(
         )
         return result
 
+    @app.get("/api/study/providers", defaults={"key": None})
+    @app.get("/api/courses/<key>/providers")
+    def provider_status(key):
+        client = connected()["catalog"]
+        if key is not None:
+            client.course(key)
+        fields = profiles.load(client.owner, profile_folder, key)["tiku"]
+        provider = request.args.get("models")
+        if provider is not None:
+            return {"models": model_catalog(fields, provider)}
+        return discover(fields)
+
     @app.post("/api/study/settings/import")
     def import_study_settings():
         return profiles.import_cli(connected()["catalog"].owner, profile_folder)
@@ -314,6 +327,16 @@ def create_app(
             if cfg["study"]["media"] == cfg["study"]["quiz"] == "false":
                 raise CatalogError("至少开启课程播放或章节测验中的一项。", 400)
             keys = fields.get("courses")
+            start = fields.get("startChapter")
+            if start is not None:
+                if (
+                    not isinstance(start, str)
+                    or not start
+                    or not isinstance(keys, list)
+                    or len(keys) != 1
+                ):
+                    raise CatalogError("起始章节需要属于一门已选择的课程。", 400)
+                cfg["start_chapter"] = start
             if isinstance(keys, list) and all(
                 isinstance(k, str) and k in client.courses for k in keys
             ):

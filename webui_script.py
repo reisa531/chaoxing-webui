@@ -139,16 +139,23 @@ def study_in_script(client, key, chapter, task, bank, config):
     manual = set()
     handled = False
     disabled = False
-    for jobs, info in client.cards(course, chapter["id"]):
+    cards = client.cards(course, chapter["id"])
+    if task.strict:
+        cards = list(cards)
+        if any(job["type"] in ("video", "audio") for jobs, _ in cards for job in jobs):
+            task.attend("本章仍有音视频待播放，请在官方章节完成播放。")
+    for jobs, info in cards:
         task.checkpoint()
         for job in jobs:
             kind = job["type"]
             if kind == "workid" and config["study"]["quiz"] == "true":
                 if not job["jobid"] or job["jobid"] in seen:
                     continue
+                task.expect_quiz = True
                 seen.add(job["jobid"])
                 page = client.work_page(course, chapter["id"], job, info)
                 result = process_quiz(task, client, page, bank, config["tiku"])
+                task.submitted = result == "submitted"
                 if result == "saved" and config["tiku"]["submit"] == "true":
                     manual.add("已暂存，覆盖率未达到自动提交门槛的测验")
                 elif result == "manual":
