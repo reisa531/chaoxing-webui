@@ -6,6 +6,10 @@
   --line: #dedad1;
   --serif: "Noto Serif CJK SC", "Songti SC", "Source Han Serif SC", serif;
 }
+.playback-status {
+  margin-block: 8px;
+  font-variant-numeric: tabular-nums;
+}
 * {
   box-sizing: border-box;
 }

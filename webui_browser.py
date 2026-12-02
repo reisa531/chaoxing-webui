@@ -1,5 +1,6 @@
 """Open official links on the local desktop with the connected WebUI session."""
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from urllib.parse import urlsplit
@@ -15,6 +16,26 @@ except ImportError:
 
 
 from webui_catalog import CatalogError
+
+
+def open_course_page(page, url):
+    """Let the official catalogue open its own chapter in the signed-in session."""
+    target = urlsplit(url)
+    chapter = re.fullmatch(r"cur[0-9]+", target.fragment)
+    if not (
+        chapter
+        and target.hostname == "mooc2-ans.chaoxing.com"
+        and target.path == "/mooc2-ans/mycourse/studentcourse"
+    ):
+        return page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    response = page.goto(url, wait_until="domcontentloaded", timeout=20000)
+    if (response and response.status >= 400) or urlsplit(page.url).path != target.path:
+        return response
+    entry = page.locator(f"#{chapter[0]} a.clicktitle").first
+    if not entry.count():
+        raise CatalogError("学习通目录中找不到这个章节，请刷新课程目录。")
+    entry.click(timeout=8000)
+    return response
 
 
 def browser_cookies(jar):
@@ -97,7 +118,7 @@ class OfficialBrowser:
         try:
             self.context.add_cookies(cookies)
             page.bring_to_front()
-            response = page.goto(url, wait_until="commit", timeout=15000)
+            response = open_course_page(page, url)
         except BrowserError as exc:
             raise CatalogError("学习通页面未能打开，请检查网络或重新点击。") from exc
         destination = urlsplit(page.url)

@@ -18,13 +18,17 @@ HOME = "https://i.chaoxing.com/"
 
 def chapter_url(course, chapter):
     params = {
-        "chapterId": chapter,
-        "courseId": course["courseId"],
+        "courseid": course["courseId"],
         "clazzid": course["clazzId"],
         "cpi": course["cpi"],
-        "mooc2": 1,
+        "ut": "s",
     }
-    return PORTAL + "/mycourse/studentstudy?" + urlencode(params)
+    return (
+        "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?"
+        + urlencode(params)
+        + "#cur"
+        + str(chapter)
+    )
 
 
 class CatalogError(Exception):
@@ -126,6 +130,7 @@ class Catalog:
                     "title": p["title"],
                     "visited": p["has_finished"],
                     "locked": p["need_unlock"],
+                    "pendingCount": p.get("pendingCount"),
                     "url": chapter_url(c, p["id"]),
                 }
             )

@@ -11,7 +11,12 @@ from uuid import uuid4
 from api.base import Chaoxing
 from api.process import pending_sign_activities
 from api.run_history import RunHistory
-from webui_browser import BrowserError, browser_cookies, sync_playwright
+from webui_browser import (
+    BrowserError,
+    browser_cookies,
+    open_course_page,
+    sync_playwright,
+)
 from webui_catalog import HOME, Catalog, CatalogError
 from webui_quiz import QUESTIONS, action, has_feedback, perform_quiz
 from webui_script import study_in_script
@@ -20,8 +25,9 @@ from webui_settings import answer_service, notify
 DONE = {"finished", "failed", "stopped"}
 PLATFORM_DONE = re.compile(r"本章节任务已完成|本节任务点已全部完成")
 TAB_NAMES = re.compile(
-    r"^\s*\d*\s*(视频|音频|章节测验|章节测试|阅读|文档|课件|直播|PPT)\s*$", re.I
+    r"^\s*\d*\s*(?:学习|章节)?(?:视频|音频|测验|测试|阅读|文档|课件|直播|PPT)\s*$", re.I
 )
+MEDIA = 'video:visible,audio[controls]:visible,audio[src]:not([src=""]),audio:has(source[src])'
 
 
 class Stopped(Exception):
@@ -50,6 +56,8 @@ class Task:
         self.events = []
         self.total = self.processed = self.skipped = self.failed = 0
         self.media = None
+        self.playback = None
+        self.media_finished = 0
 
     def snapshot(self):
         with self.condition:
@@ -59,6 +67,8 @@ class Task:
                 "pending": self.pending,
                 "pendingItems": list(self.pending_items),
                 "state": self.state,
+                "playback": self.playback,
+                "mediaFinished": self.media_finished,
                 "detail": self.detail,
                 "current": self.current,
                 "events": list(self.events),
@@ -72,6 +82,10 @@ class Task:
         with self.condition:
             self.detail = message
             self.events = (self.events + [message])[-60:]
+
+    def update_playback(self, sample):
+        with self.condition:
+            self.playback = sample
 
     def control(self, op):
         with self.condition:
@@ -261,43 +275,63 @@ def needs_attention(frames):
 def play_media(player, task, speed):
     task.media = player
     try:
+        task.note("正在打开课程播放器")
         if task.mode == "quiet":
             player.evaluate("e=>{e.muted=true}")
+        frame = player.element_handle().owner_frame()
+        start_button = frame.locator(
+            ".vjs-big-play-button:visible, .vjs-play-control:visible"
+        ).first
+        if start_button.count() and player.evaluate("e=>e.paused && !e.ended"):
+            start_button.click()
         # Select the speed only when the native course player offers it.
         if float(speed) != 1:
-            frame = player.element_handle().owner_frame()
             menu = frame.locator(".vjs-playback-rate:visible").first
-            if menu.count():
-                menu.hover()
             label = re.compile(
                 "^" + re.escape(format(float(speed), "g")) + r"\s*[xX倍]$"
             )
             option = frame.get_by_role("menuitemradio", name=label).first
-            if option.count() and option.is_visible():
-                option.click()
-            else:
+            try:
+                if menu.count():
+                    player.hover(timeout=1200)
+                    menu.hover(timeout=1200)
+                if option.count() and option.is_visible():
+                    option.click(timeout=1200)
+            except BrowserError:
+                if frame.is_detached():
+                    raise
+            if player.evaluate("e=>e.playbackRate") != float(speed):
                 task.note("播放器未提供所选倍速，沿用当前速度")
         if not player.evaluate("e=>e.ended"):
             player.evaluate("e=>{e.play().catch(()=>{});}")
             task.delay(0.4)
         last_position = None
         last_progress = time.monotonic()
-        while not player.evaluate("e=>e.ended"):
+        while True:
             task.checkpoint()
+            sample = player.evaluate("""e => ({position:e.currentTime,
+                duration:Number.isFinite(e.duration) ? e.duration : null, rate:e.playbackRate,
+                buffering:e.readyState<3, muted:e.muted, paused:e.paused, ended:e.ended, error:!!e.error})""")
+            task.update_playback(sample)
+            if sample["ended"]:
+                break
             if task.mode == "quiet":
-                position = player.evaluate("e=>e.currentTime")
+                position = sample["position"]
                 if position != last_position:
                     last_position, last_progress = position, time.monotonic()
                 elif time.monotonic() - last_progress > 60:
                     raise NeedsAttention("播放器连续一分钟没有进度")
-            if player.evaluate("e=>e.error!==null"):
+            if sample["error"]:
                 raise CatalogError("课程播放器报告错误。")
-            if player.evaluate("e=>e.paused && !e.ended"):
+            if sample["paused"] and not sample["buffering"]:
                 task.attend("官方播放器已暂停，需要手动播放。")
             task.delay(0.6)
-        task.note("课程播放器已播放至结尾")
+        with task.condition:
+            task.media_finished += 1
+            task.note("课程播放器已播放至结尾")
     finally:
         task.media = None
+        task.update_playback(None)
         try:
             player.evaluate("e=>{if(!e.ended)e.pause()}", timeout=500)
         except BrowserError:
@@ -321,45 +355,56 @@ def retry_locked(client, key, chapter, task, options):
     return chapter
 
 
-def study_view(page, task, bank, config):
+def wait_for_content(page, task, selector):
+    deadline = time.monotonic() + 12
+    while True:
+        task.checkpoint()
+        frames = platform_frames(page)
+        try:
+            if (
+                not frames
+                or "passport" in (urlsplit(page.url).hostname or "")
+                or needs_attention(frames)
+            ):
+                task.attend("课程页面要求本人登录或验证。")
+                deadline = time.monotonic() + 12
+                continue
+            if any(f.locator(selector).count() for f in frames if not f.is_detached()):
+                return frames
+        except BrowserError as exc:
+            # Tab changes replace nested course frames while Playwright is inspecting them.
+            if not any(
+                f.is_detached() for f in frames
+            ) and "Execution context was destroyed" not in str(exc):
+                raise
+        if time.monotonic() >= deadline:
+            return platform_frames(page)
+        task.delay(0.3)
+
+
+def study_view(page, task, bank, config, expected=None):
     opts = config["study"]
     task.delay(0.6)
-    frames = platform_frames(page)
-    deadline = time.monotonic() + 6
-    while (
-        time.monotonic() < deadline
-        and frames
-        and not needs_attention(frames)
-        and not any(
-            f.locator(
-                "video:visible,audio,"
-                + QUESTIONS
-                + ",.ans-cc:visible,iframe[src*=document]:visible,iframe[src*=read]:visible"
-            ).count()
-            for f in frames
-            if not f.is_detached()
-        )
-    ):
-        task.delay(0.3)
-        frames = platform_frames(page)
-    while (
-        not frames
-        or needs_attention(frames)
-        or "passport" in (urlsplit(page.url).hostname or "")
-    ):
-        task.attend("课程页面要求本人登录或验证。")
-        frames = platform_frames(page)
+    selector = (
+        expected
+        or MEDIA
+        + ","
+        + QUESTIONS
+        + ",iframe[src*=document]:visible,iframe[src*=read]:visible"
+    )
+    frames = wait_for_content(page, task, selector)
     handled = False
     for f in frames:
         if f.is_detached():
             continue
-        if opts["media"] == "true":
-            for player in f.locator("video:visible,audio").all():
+        if opts["media"] == "true" and expected != QUESTIONS:
+            for player in f.locator(MEDIA).all():
                 task.checkpoint()
                 play_media(player, task, opts["speed"])
                 handled = True
         if (
             opts["quiz"] == "true"
+            and expected != MEDIA
             and not f.is_detached()
             and f.locator(QUESTIONS).count()
         ):
@@ -417,9 +462,7 @@ def study_chapter(page, chapter, task, bank, config):
     for attempt in range(3):
         task.checkpoint()
         try:
-            response = page.goto(
-                chapter["url"], wait_until="domcontentloaded", timeout=20000
-            )
+            response = open_course_page(page, chapter["url"])
         except BrowserError:
             if attempt == 2 or page.is_closed():
                 raise
@@ -431,18 +474,37 @@ def study_chapter(page, chapter, task, bank, config):
         break
     task.delay(1)
     tabs = page.locator(
-        '[role="tab"]:visible, .tabtags span:visible, .tabtags a:visible'
+        '[role="tab"]:visible, .tabtags span:visible, .tabtags a:visible, .prev_ul li:visible'
     ).filter(has_text=TAB_NAMES)
     names = list(dict.fromkeys(tabs.all_inner_texts()))
     if not names:
         study_view(page, task, bank, config)
         return
+    studied = False
     for name in names:
         task.checkpoint()
         tab = tabs.filter(has_text=re.compile("^" + re.escape(name) + "$")).first
         if tab.count():
-            tab.click()
-            study_view(page, task, bank, config)
+            expected = (
+                QUESTIONS
+                if re.search("测验|测试", name)
+                else MEDIA
+                if re.search("视频|音频", name)
+                else None
+            )
+            if (expected == QUESTIONS and config["study"]["quiz"] == "false") or (
+                expected == MEDIA and config["study"]["media"] == "false"
+            ):
+                continue
+            selected = tab.evaluate(
+                """e => !!e.closest('.active,[aria-selected="true"]')"""
+            )
+            if not selected:
+                tab.click()
+            study_view(page, task, bank, config, expected)
+            studied = True
+    if not studied:
+        raise Skipped()
 
 
 @contextmanager
@@ -516,7 +578,13 @@ def run(task, client, keys, config):
             with study_page(task.mode, client) as page:
                 for key, points in directories:
                     title = client.course(key)["title"]
+                    if task.mode != "desktop":
+                        points = sorted(
+                            points,
+                            key=lambda p: (p["locked"], not p.get("pendingCount")),
+                        )
                     for chapter in points:
+                        before_media = task.media_finished
                         task.current = title + " · " + chapter["title"]
                         history.studying(title, chapter["title"])
                         reason = None
@@ -543,7 +611,11 @@ def run(task, client, keys, config):
                             task.processed += 1
                         except NeedsAttention as exc:
                             outcome = "pending"
-                            reason = str(exc)
+                            reason = (
+                                "本章已有音视频播完。"
+                                if task.media_finished > before_media
+                                else ""
+                            ) + str(exc)
                             task.defer(
                                 task.current,
                                 reason,

@@ -24,6 +24,10 @@ const states = {
   finished: "已结束",
 };
 const terminal = ["stopped", "failed", "finished"];
+function clock(seconds) {
+  const whole = Math.floor(seconds);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
 export default function Study({ account, initialCourse }) {
   const [keys, select] = useState(
       initialCourse && account.courses.some((c) => c.key === initialCourse)
@@ -197,7 +201,7 @@ export default function Study({ account, initialCourse }) {
                           </Tag>
                         </div>
                         <p>
-                          {done} / {job.total} 个章节已处理
+                          已检查 {done} / {job.total} 个章节
                         </p>
                         <Progress
                           percent={
@@ -208,6 +212,8 @@ export default function Study({ account, initialCourse }) {
                         <p>
                           已处理 {job.processed} · 跳过 {job.skipped} · 失败{" "}
                           {job.failed}
+                          {job.mediaFinished > 0 &&
+                            ` · 已播完 ${job.mediaFinished} 段音视频`}
                           {job.pending > 0 && ` · 待处理 ${job.pending}`}
                         </p>
                         {job.detail && (
@@ -216,6 +222,21 @@ export default function Study({ account, initialCourse }) {
                             type={job.state === "waiting" ? "warning" : "info"}
                             title={job.detail}
                           />
+                        )}
+                        {job.playback && (
+                          <p className="playback-status">
+                            {job.state === "paused" || job.playback.paused
+                              ? "暂停"
+                              : job.playback.buffering
+                                ? "缓冲中"
+                                : "播放中"}
+                            {" · "}
+                            {clock(job.playback.position)}
+                            {job.playback.duration != null &&
+                              " / " + clock(job.playback.duration)}
+                            {" · "}
+                            {job.playback.rate}×
+                          </p>
                         )}
                         {!!job.pendingItems?.length && (
                           <details>

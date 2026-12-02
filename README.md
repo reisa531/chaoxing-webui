@@ -30,6 +30,8 @@ For a script-only installation, install `requirements.txt` and skip the Playwrig
 
 The two background modes keep results in the WebUI and suppress external notifications. You can close the WebUI tab while the local service runs. Use **从 CLI 导入并保存** to import provider and course settings. Quizzes can save drafts or submit according to your answer coverage threshold. Pause, resume, skip or stop a queue from the task panel.
 
+The player opens chapters through the official course catalogue. Background queues prioritize unlocked chapters with outstanding task points. During playback, the task panel shows elapsed time, duration and the speed reported by the player. A finished video counts towards the playback total even if its chapter still has a manual quiz.
+
 Local practice supports bulk input and question-bank suggestions. Account-specific settings and service credentials are stored under `saves/webui-settings/`, with owner-only file permissions on POSIX. External question banks receive the questions and options when queried.
 
 Open **运行记录** for chapter outcomes from browser tasks and local CLI runs. The page refreshes every four seconds and shows the latest 30 runs with up to 100 recent chapter results per run. Progress snapshots live under `saves/webui-runs/`.

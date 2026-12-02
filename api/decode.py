@@ -132,20 +132,22 @@ def _extract_points_from_chapter(chapter_unit) -> List[Dict[str, Any]]:
         # 提取任务数量
         job_count = 1  # 默认为1
         need_unlock = False
+        tip = point.select_one("span.bntHoverTips")
+        tip_text = tip.get_text(strip=True) if tip else ""
         if point.select_one("input.knowledgeJobCount"):
             job_count = point.select_one("input.knowledgeJobCount").attrs["value"]
-        elif point.select_one("span.bntHoverTips") and "解锁" in point.select_one("span.bntHoverTips").text:
+        elif "解锁" in tip_text:
             need_unlock = True
 
         # 判断是否已完成
-        is_finished = False
-        if point.select_one("span.bntHoverTips") and "已完成" in point.select_one("span.bntHoverTips").text:
-            is_finished = True
+        is_finished = "已完成" in tip_text
+        pending = re.search(r"(\d+)\s*个待完成任务点", tip_text)
 
         point_detail = {
             "id": point_id,
             "title": point_title,
             "jobCount": job_count,
+            "pendingCount": int(pending[1]) if pending else None,
             "has_finished": is_finished,
             "need_unlock": need_unlock
         }

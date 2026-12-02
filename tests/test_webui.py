@@ -65,7 +65,7 @@ class WebUITest(unittest.TestCase):
         self.connect()
         route = "/api/courses/12-21/chapters"
         self.assertEqual(self.get(route + "/9/review").status_code, 403)
-        self.assertIn("chapterId=9", self.get(route).json[0]["url"])
+        self.assertTrue(self.get(route).json[0]["url"].endswith("#cur9"))
 
         def read(url, params):
             return Mock(

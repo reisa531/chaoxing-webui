@@ -6,6 +6,7 @@ import wave
 from base64 import b64encode
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 from api.run_history import RunHistory, recent_runs
 from tests.test_webui import COURSE
@@ -132,7 +133,25 @@ class StudyModesTest(unittest.TestCase):
             audio.setparams((1, 2, 8000, 0, "NONE", "PCM"))
             audio.writeframes(b"\0" * 16000)
         track = b64encode(wav.getvalue()).decode()
-        html = f'<audio controls src="data:audio/wav;base64,{track}"></audio>' + QUIZ
+        directory = "".join(
+            f'<div id="cur{n}"><a class="clicktitle" href="https://mooc1.chaoxing.com/lesson/{n}">章节{n}</a></div>'
+            for n in (1, 2)
+        )
+        lesson = """<ul class="prev_ul">
+            <li onclick="show('media')">1学习视频</li><li onclick="show('quiz')">2学习测验</li></ul>
+            <iframe id="content"></iframe>
+            <script>function show(kind) { document.getElementById('content').src='/cards/'+kind; }
+            show('media');</script>"""
+        media = """<div class="ans-cc"><audio controls hidden src=""></audio></div>
+            <script>setTimeout(()=>document.body.insertAdjacentHTML('beforeend','<iframe src="/player"></iframe>'),900)</script>"""
+        pages = {
+            "/mooc2-ans/mycourse/studentcourse": directory,
+            "/lesson/1": "<p>请输入验证码</p>",
+            "/lesson/2": lesson,
+            "/cards/media": media,
+            "/cards/quiz": QUIZ,
+            "/player": f'<audio controls src="data:audio/wav;base64,{track}"></audio>',
+        }
         launch = BrowserType.launch
         new_context = Browser.new_context
         observations = []
@@ -144,20 +163,11 @@ class StudyModesTest(unittest.TestCase):
 
         def context(browser, **kwargs):
             ctx = new_context(browser, **kwargs)
-            ctx.expose_function(
-                "observed",
-                lambda muted, position: observations.append((muted, position)),
-            )
-            ctx.add_init_script(
-                "document.addEventListener('ended',e=>window.observed(e.target.muted,e.target.currentTime),true)"
-            )
             ctx.route(
                 "**/*",
                 lambda route: route.fulfill(
                     content_type="text/html; charset=utf-8",
-                    body="<p>请输入验证码</p>"
-                    if "chapterId=1" in route.request.url
-                    else html,
+                    body=pages.get(urlsplit(route.request.url).path, ""),
                 ),
             )
             return ctx
@@ -165,8 +175,18 @@ class StudyModesTest(unittest.TestCase):
         self.enterContext(patch.object(BrowserType, "launch", start))
         self.enterContext(patch.object(Browser, "new_context", context))
         task = Task(self.cfg["study"]["mode"])
-        run(task, self.catalog, ["12-21"], self.cfg)
+
+        def observe(sample):
+            if sample:
+                observations.append((sample["muted"], sample["position"]))
+            Task.update_playback(task, sample)
+
+        with patch.object(task, "update_playback", side_effect=observe):
+            run(task, self.catalog, ["12-21"], self.cfg)
         self.assertEqual((task.pending, task.processed, task.failed), (1, 1, 0))
         self.assertIn("验证", task.pending_items[0]["reason"])
-        self.assertTrue(any(muted and pos >= 0.9 for muted, pos in observations))
+        self.assertTrue(
+            any(muted and pos >= 0.9 for muted, pos in observations),
+            (observations, task.events),
+        )
         self.assertIn("课程页面显示已提交", task.events)
