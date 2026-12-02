@@ -88,6 +88,20 @@ class SessionManager:
             return False
 
 
+def login_fields(username, password, cipher):
+    return {
+        "fid": "-1",
+        "uname": cipher.encrypt(username),
+        "password": cipher.encrypt(password),
+        "refer": "https%3A%2F%2Fi.chaoxing.com",
+        "t": True,
+        "forbidotherlogin": 0,
+        "validate": "",
+        "doubleFactorLogin": 0,
+        "independentId": 0,
+    }
+
+
 class Account:
     username = None
     password = None
@@ -411,17 +425,7 @@ class Chaoxing:
 
         _session = requests.Session()
         _url = "https://passport2.chaoxing.com/fanyalogin"
-        _data = {
-            "fid": "-1",
-            "uname": self.cipher.encrypt(self.account.username),
-            "password": self.cipher.encrypt(self.account.password),
-            "refer": "https%3A%2F%2Fi.chaoxing.com",
-            "t": True,
-            "forbidotherlogin": 0,
-            "validate": "",
-            "doubleFactorLogin": 0,
-            "independentId": 0,
-        }
+        _data = login_fields(self.account.username, self.account.password, self.cipher)
         logger.trace("正在尝试登录...")
         resp = _session.post(_url, headers=gc.HEADERS, data=_data)
         if resp and resp.json()["status"] == True:
@@ -490,8 +494,9 @@ class Chaoxing:
             return s.cookies["UID"]
         raise ValueError("Cannot get uid !")
 
-    def get_course_list(self):
-        _session = SessionManager.get_session()
+    @staticmethod
+    def get_course_list(session=None):
+        _session = session if session is not None else SessionManager.get_session()
         _url = "https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata"
         _data = {"courseType": 1, "courseFolderId": 0, "query": "", "superstarClass": 0}
         logger.trace("正在读取所有的课程列表...")
@@ -598,14 +603,16 @@ class Chaoxing:
         # TOD0: Implement triangulation for location signs
         return resp_txt
 
-    def get_course_point(self, _courseid, _clazzid, _cpi):
-        _session = SessionManager.get_session()
+    @staticmethod
+    def get_course_point(_courseid, _clazzid, _cpi, session=None):
+        _session = session if session is not None else SessionManager.get_session()
         _url = f"https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?courseid={_courseid}&clazzid={_clazzid}&cpi={_cpi}&ut=s"
         logger.trace("URL: " + _url)
         logger.trace("开始读取课程所有章节...")
         _resp = _session.get(_url)
 
-        logger.trace(f"原始章节列表内容:\n{_resp.text}")
+        if session is None:
+            logger.trace(f"原始章节列表内容:\n{_resp.text}")
         logger.info("课程章节读取成功...")
         return decode_course_point(_resp.text)
 

@@ -157,3 +157,7 @@ cache.json
 start*.bat
 .workbuddy/
 myConfig/
+
+# WebUI build output
+webui/node_modules/
+webui/dist/

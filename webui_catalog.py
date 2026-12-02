@@ -1,0 +1,216 @@
+"""Read a signed-in user's course catalogue and practice questions."""
+
+from hashlib import sha256
+from urllib.parse import urlencode, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+from api.base import Chaoxing, login_fields
+from api.cipher import AESCipher
+from api.config import GlobalConst
+from api.cookies import use_cookies
+from api.decode import decode_course_card, decode_questions_info
+
+PORTAL = "https://mooc1.chaoxing.com"
+
+
+class CatalogError(Exception):
+    def __init__(self, message, status=502):
+        self.status = status
+        super().__init__(message)
+
+
+class CatalogSession(requests.Session):
+    def request(self, method, url, **kwargs):
+        response = super().request(method, url, timeout=(5, 15), **kwargs)
+        if response.status_code == 401:
+            raise CatalogError("登录状态已过期，请重新连接学习通。", 401)
+        if response.status_code == 403:
+            raise CatalogError("学习通暂未允许访问，请在官方页面完成验证后重试。", 403)
+        response.raise_for_status()
+        if (
+            urlparse(response.url).hostname == "passport2.chaoxing.com"
+            and "fanyalogin" not in url
+        ):
+            raise CatalogError("登录状态已过期，请重新连接学习通。", 401)
+        if (
+            'id="formLogin"' in response.text
+            or 'name="loginform"' in response.text.lower()
+        ):
+            raise CatalogError("学习通要求重新登录。", 401)
+        return response
+
+
+class Catalog:
+    def __init__(self):
+        self.http = CatalogSession()
+        self.http.headers.update(GlobalConst.HEADERS)
+        self.courses = {}
+        self.chapters = {}
+        self.owner = ""
+
+    def connect(self, mode, phone, password):
+        if mode == "local":
+            for name, value in use_cookies().items():
+                self.http.cookies.set(name, value, domain=".chaoxing.com", path="/")
+        elif mode == "password":
+            resp = self.http.post(
+                "https://passport2.chaoxing.com/fanyalogin",
+                data=login_fields(phone, password, AESCipher()),
+            )
+            if resp.json().get("status") is not True:
+                raise CatalogError(
+                    "登录失败，请检查账号密码或在学习通完成身份验证。", 401
+                )
+        else:
+            raise CatalogError("请选择登录方式。", 400)
+        cookies = self.http.cookies.get_dict()
+        user = cookies.get("_uid") or cookies.get("UID")
+        if not user:
+            raise CatalogError("没有可用的登录状态，请使用手机号登录。", 401)
+        self.refresh()
+        self.owner = sha256(("chaoxing-webui/" + user).encode()).hexdigest()[:24]
+
+    def refresh(self):
+        courses = Chaoxing.get_course_list(session=self.http)
+        self.courses = {f"{c['courseId']}-{c['clazzId']}": c for c in courses}
+        self.chapters.clear()
+
+    def listing(self):
+        return [
+            {
+                "key": key,
+                "title": c["title"],
+                "teacher": c["teacher"],
+                "description": c["desc"],
+            }
+            for key, c in self.courses.items()
+        ]
+
+    def course(self, key):
+        if key not in self.courses:
+            raise CatalogError("课程不在当前账号的目录中，请刷新课程。", 404)
+        return self.courses[key]
+
+    def contents(self, key):
+        c = self.course(key)
+        points = Chaoxing.get_course_point(
+            c["courseId"], c["clazzId"], c["cpi"], session=self.http
+        )["points"]
+        self.chapters[key] = {p["id"]: p for p in points}
+        result = []
+        for p in points:
+            params = {
+                "chapterId": p["id"],
+                "courseId": c["courseId"],
+                "clazzid": c["clazzId"],
+                "cpi": c["cpi"],
+                "mooc2": 1,
+            }
+            result.append(
+                {
+                    "id": p["id"],
+                    "title": p["title"],
+                    "visited": p["has_finished"],
+                    "locked": p["need_unlock"],
+                    "url": PORTAL + "/mycourse/studentstudy?" + urlencode(params),
+                }
+            )
+        return result
+
+    def review(self, key, chapter):
+        c = self.course(key)
+        p = self.chapters.get(key, {}).get(chapter)
+        if p is None or p["need_unlock"]:
+            raise CatalogError("请在目录中选择已开放的章节。", 403)
+        params = {
+            "clazzid": c["clazzId"],
+            "courseid": c["courseId"],
+            "knowledgeid": chapter,
+            "ut": "s",
+            "cpi": c["cpi"],
+            "mooc2": 1,
+            "v": "2025-0424-1038-3",
+        }
+        questions = []
+        seen = set()
+        unavailable = 0
+        for index in range(7):
+            page = self.http.get(
+                PORTAL + "/mooc-ans/knowledge/cards", params={**params, "num": index}
+            )
+            jobs, info = decode_course_card(page.text, include_passed_work=True)
+            if info.get("notOpen"):
+                raise CatalogError("学习通尚未开放此章节。", 403)
+            for job in jobs:
+                if job["type"] != "workid" or not job["jobid"] or job["jobid"] in seen:
+                    continue
+                job_id = str(job["jobid"])
+                seen.add(job["jobid"])
+                args = {
+                    "api": 1,
+                    "workId": job_id.removeprefix("work-"),
+                    "jobid": job_id,
+                    "originJobId": job_id,
+                    "needRedirect": "true",
+                    "skipHeader": "true",
+                    "knowledgeid": chapter,
+                    "ktoken": info.get("ktoken", ""),
+                    "cpi": c["cpi"],
+                    "ut": "s",
+                    "clazzId": c["clazzId"],
+                    "type": "",
+                    "enc": job["enc"],
+                    "mooc2": 1,
+                    "courseid": c["courseId"],
+                }
+                page = self.http.get(PORTAL + "/mooc-ans/api/work", params=args)
+                items = review_questions(page.text)
+                if not items:
+                    unavailable += 1
+                for idx, item in enumerate(items):
+                    questions.append(
+                        {
+                            "id": f"{job_id}-{item['id'] or idx}",
+                            "type": item["type"],
+                            "title": practice_text(item["title"]),
+                            "options": [
+                                practice_text(v) for v in item["options"].splitlines()
+                            ],
+                        }
+                    )
+        return {"questions": questions, "unavailable": unavailable}
+
+
+def review_questions(html):
+    soup = BeautifulSoup(html, "lxml")
+    if soup.select_one("form .singleQuesId .TiMu"):
+        return decode_questions_info(html)["questions"]
+    questions = []
+    for node in soup.select(".singleQuesId"):
+        heading = node.select_one(".Zy_TItle, .newZy_TItle")
+        if not heading:
+            continue
+        if heading.name == "span" and heading.parent is not None:
+            heading = heading.parent
+        questions.append(
+            {
+                "id": node.get("data", ""),
+                "type": "unknown",
+                "title": heading.get_text(" ", strip=True),
+                "options": "\n".join(
+                    li.get_text(" ", strip=True) for li in node.select("ul li")
+                ),
+            }
+        )
+    return questions
+
+
+def practice_text(value):
+    if "<img" in value.lower():
+        soup = BeautifulSoup(value, "html.parser")
+        for image in soup.find_all("img"):
+            image.replace_with("〔图片见原题〕")
+        return soup.get_text()
+    return value

@@ -14,6 +14,7 @@ from api.base import Chaoxing, Account, StudyResult
 from api.exceptions import LoginError, InputFormatError
 from api.logger import logger
 from api.notification import Notification
+from api.run_history import RunHistory
 from api.live import Live
 from api.live_process import LiveProcessor
 from api.process import increase_learning_count_for_course, sign_in_course
@@ -350,11 +351,12 @@ class ChapterTask:
 
 
 class JobProcessor:
-    def __init__(self, chaoxing: Chaoxing, tasks: list[ChapterTask], config: dict[str, Any]):
+    def __init__(self, chaoxing: Chaoxing, tasks: list[ChapterTask], config: dict[str, Any], history=None):
         """初始化任务处理器."""
         if "jobs" not in config or not config["jobs"]:
             config["jobs"] = 4
 
+        self.history = history
         self.chaoxing = chaoxing
         self.speed = config["speed"]
         self.max_tries = 5
@@ -384,6 +386,11 @@ class JobProcessor:
         if hasattr(self.task_queue, "shutdown"):
             self.task_queue.shutdown()
 
+    def finish_chapter(self, task, outcome):
+        if self.history:
+            self.history.record(task.course["title"], task.point["title"], outcome)
+        self.task_queue.task_done()
+
     @log_error
     def worker_thread(self):
         while True:
@@ -393,18 +400,20 @@ class JobProcessor:
                 logger.info("Queue shut down")
                 return
 
+            if self.history:
+                self.history.studying(task.course["title"], task.point["title"])
             task.result = process_chapter(self.chaoxing, task.course, task.point, self.speed)
 
             match task.result:
                 case ChapterResult.SUCCESS:
                     logger.debug("Task success: {} - {}", task.course["title"], task.point["title"])
-                    self.task_queue.task_done()
+                    self.finish_chapter(task, "success")
                     logger.debug(f"unfinished task: {self.task_queue.unfinished_tasks}")
 
                 case ChapterResult.NOT_OPEN:
                     if self.config["notopen_action"] == "continue":
                         logger.warning("章节未开启: {} - {}, 正在跳过", task.course["title"], task.point["title"])
-                        self.task_queue.task_done()
+                        self.finish_chapter(task, "skipped")
                         continue
 
                     task.tries += 1
@@ -413,10 +422,12 @@ class JobProcessor:
                             "章节未开启: {} - {} 可能由于上一章节的章节检测未完成, 也可能由于该章节因为时效已关闭，"
                             "请手动检查完成并提交再重试。或者在配置中配置(自动跳过关闭章节/开启题库并启用提交)"
                             , task.course["title"], task.point["title"])
-                        self.task_queue.task_done()
+                        self.finish_chapter(task, "skipped")
                         continue
 
                     # self.wait_queue.put(task)
+                    if self.history:
+                        self.history.retrying()
                     self.retry_queue.put(task)
 
                 case ChapterResult.ERROR:
@@ -427,14 +438,16 @@ class JobProcessor:
                     if task.tries >= self.max_tries:
                         logger.error("任务重试次数达到上限: {} - {}", task.course["title"], task.point["title"])
                         self.failed_tasks.append(task)
-                        self.task_queue.task_done()
+                        self.finish_chapter(task, "failed")
                         continue
+                    if self.history:
+                        self.history.retrying()
                     self.retry_queue.put(task)
 
                 case _:
                     logger.error("任务 {} 的状态无效 {}", task.result, task.point["title"])
                     self.failed_tasks.append(task)
-                    self.task_queue.task_done()
+                    self.finish_chapter(task, "failed")
 
     @log_error
     def retry_thread(self):
@@ -657,8 +670,14 @@ def main():
                 tasks.append(task)
 
         # 全局并发执行所有课程的任务点
-        p = JobProcessor(chaoxing, tasks, common_config)
-        p.run()
+        history = RunHistory(len(tasks))
+        p = JobProcessor(chaoxing, tasks, common_config, history=history)
+        try:
+            p.run()
+        except BaseException:
+            history.finish("interrupted")
+            raise
+        history.finish("finished")
 
         tqdm.format_sizeof = _old_format_sizeof
 
