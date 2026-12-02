@@ -748,3 +748,21 @@ h3 {
 .provider-discovery .ant-form-item {
   margin: 12px 0;
 }
+
+.cli-features {
+  margin: 0;
+}
+.cli-features > div {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line, #ddd);
+}
+.cli-features dt {
+  font-weight: 600;
+}
+.cli-features dd {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+.study-foot {
+  flex-wrap: wrap;
+}

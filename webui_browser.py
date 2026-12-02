@@ -17,6 +17,14 @@ except ImportError:
 
 from webui_catalog import CatalogError
 
+OFFICIAL_VIEWS = {
+    "quiz": ("测验|测试|Quiz", "测验"),
+    "document": ("文档|课件|PPT", "课件"),
+    "read": ("阅读", "阅读"),
+    "live": ("直播", "直播"),
+    "activities": (r"^\s*(?:(?:课程|课堂)?活动|任务|Activities)\s*$", "活动"),
+}
+
 
 def open_course_page(page, url):
     """Let the official catalogue open its own chapter in the signed-in session."""
@@ -71,7 +79,7 @@ class OfficialBrowser:
         self.closed = False
         self.driver = self.context = None
 
-    def open(self, url, cookies):
+    def open(self, url, cookies, *, view=None):
         if sync_playwright is None:
             raise CatalogError(
                 "请安装 requirements-webui.txt 和 Playwright Chromium。", 503
@@ -84,7 +92,7 @@ class OfficialBrowser:
                 self.worker = ThreadPoolExecutor(
                     1, thread_name_prefix="official-browser"
                 )
-            opened = self.worker.submit(self._navigate, url, cookies)
+            opened = self.worker.submit(self._navigate, url, cookies, view)
         opened.result()
 
     def _stop(self):
@@ -106,7 +114,7 @@ class OfficialBrowser:
         self.context = browser.new_context()
         return self.context.new_page()
 
-    def _navigate(self, url, cookies):
+    def _navigate(self, url, cookies, view=None):
         try:
             page = self._new_tab()
         except BrowserError as exc:
@@ -129,6 +137,34 @@ class OfficialBrowser:
             raise CatalogError("学习通要求重新登录，请在 WebUI 断开后重新连接。", 401)
         if response and response.status >= 400:
             raise CatalogError("学习通暂时无法显示该页面，请查看已打开的官网窗口。")
+
+        if view:
+            if (
+                view == "activities"
+                and page.locator(
+                    'iframe[src*="/page/active/stuActiveList"]:visible'
+                ).count()
+            ):
+                return
+            pattern, label = OFFICIAL_VIEWS[view]
+            selector = (
+                ".prev_ul li:visible,.tabtags a:visible,.tabtags span:visible,[role=tab]:visible"
+                if view != "activities"
+                else "a:visible,[role=tab]:visible"
+            )
+            try:
+                page.locator(selector).filter(
+                    has_text=re.compile(pattern, re.IGNORECASE)
+                ).first.click(timeout=4500)
+            except BrowserError:
+                if view != "quiz" or not any(
+                    f.locator(".singleQuesId:visible").count()
+                    for f in page.frames
+                    if not f.is_detached()
+                ):
+                    raise CatalogError(
+                        f"官网已打开，未找到单独的{label}标签，请在页面中选择。", 409
+                    )
 
     def close(self):
         with self.lock:

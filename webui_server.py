@@ -12,7 +12,7 @@ from flask import Flask, jsonify, request, send_from_directory, session
 import webui_settings as profiles
 from api.config import GlobalConst
 from api.run_history import recent_runs
-from webui_browser import OfficialBrowser, browser_cookies
+from webui_browser import OFFICIAL_VIEWS, OfficialBrowser, browser_cookies
 from webui_catalog import HOME, Catalog, CatalogError, chapter_url
 from webui_providers import discover, model_catalog
 from webui_quiz import choice_indexes
@@ -100,6 +100,10 @@ def create_app(
     @app.errorhandler(CatalogError)
     def catalog_error(error):
         return jsonify(error=str(error)), error.status
+
+    @app.errorhandler(413)
+    def too_large(error):
+        return jsonify(error="提交的内容过大，请缩短配置后重试。"), 413
 
     @app.errorhandler(requests.RequestException)
     def upstream_error(error):
@@ -196,6 +200,19 @@ def create_app(
     def refresh():
         return read("refresh")
 
+    @app.post("/api/courses/select")
+    def select_courses():
+        fields = request.get_json(silent=True)
+        return {
+            "courses": connected()["catalog"].select_courses(
+                fields.get("ids") if isinstance(fields, dict) else None
+            )
+        }
+
+    @app.get("/api/courses/<key>/checkins")
+    def checkins(key):
+        return read("active_checkins", key)
+
     @app.get("/api/courses/<key>/chapters")
     def chapters(key):
         return read("contents", key)
@@ -211,6 +228,7 @@ def create_app(
         return item
 
     @app.post("/api/official", defaults={"key": None, "chapter": None})
+    @app.post("/api/courses/<key>/official", defaults={"chapter": None})
     @app.post("/api/courses/<key>/chapters/<chapter>/official")
     def open_official(key, chapter):
         item = connected()
@@ -218,12 +236,21 @@ def create_app(
         client = item["catalog"]
         if not isinstance(fields, dict) or fields.get("owner") != client.owner:
             raise CatalogError("工作区账号已更换，请刷新页面后再打开。", 409)
+        view = fields.get("view")
+        if view is not None and (
+            not isinstance(view, str)
+            or view not in OFFICIAL_VIEWS
+            or not key
+            or (view == "activities") != (chapter is None)
+        ):
+            raise CatalogError("请选择该课程或章节支持的官网入口。", 400)
         with item["lock"]:
-            url = (
-                HOME
-                if key is None
-                else chapter_url(client.course_for_open_chapter(key, chapter), chapter)
-            )
+            if key is None:
+                url = HOME
+            elif chapter is None:
+                url = chapter_url(client.course(key))
+            else:
+                url = chapter_url(client.course_for_open_chapter(key, chapter), chapter)
             cookies = browser_cookies(client.http.cookies)
         if not any(c["name"] in ("_uid", "UID") and c["value"] for c in cookies):
             raise CatalogError("学习通登录已过期，请断开账号后重新连接。", 401)
@@ -233,7 +260,10 @@ def create_app(
                 raise CatalogError("登录状态已更换，请刷新工作区。", 401)
             if item["timer"] is None:
                 schedule_expiry(login, item, SESSION_TTL)
-        item["browser"].open(url, cookies)
+        if view:
+            item["browser"].open(url, cookies, view=view)
+        else:
+            item["browser"].open(url, cookies)
         return {"opened": True}
 
     @app.post("/api/courses/<key>/chapters/<chapter>/suggestions")
@@ -242,7 +272,11 @@ def create_app(
         with item["lock"]:
             client = item["catalog"]
             fields = profiles.load(client.owner, profile_folder, key)["tiku"]
-            questions = client.review(key, chapter)["questions"]
+            questions = [
+                q for q in client.review(key, chapter)["questions"] if not q.get("font")
+            ]
+        if not questions:
+            return {"answers": {}, "total": 0}
         bank = profiles.answer_service(fields)
         if not bank:
             raise CatalogError("请先在学习设置中选择一个题库或模型。", 400)
@@ -313,7 +347,17 @@ def create_app(
 
     @app.post("/api/study/settings/import")
     def import_study_settings():
-        return profiles.import_cli(connected()["catalog"].owner, profile_folder)
+        client = connected()["catalog"]
+        fields = request.get_json(silent=True)
+        if (
+            not isinstance(fields, dict)
+            or set(fields) - {"content"}
+            or ("content" in fields and not isinstance(fields["content"], str))
+        ):
+            raise CatalogError("请选择本机的 INI 文件。", 400)
+        return profiles.import_cli(
+            client.owner, profile_folder, content=fields.get("content"), catalog=client
+        )
 
     @app.route("/api/study", methods=["GET", "POST"])
     def study_session():

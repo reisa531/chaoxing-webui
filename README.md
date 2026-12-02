@@ -16,7 +16,7 @@ python webui_server.py
 
 Open [the local workspace](http://127.0.0.1:8765). The server listens on the loopback interface. Browser sessions stay in server memory. The **本机登录状态** option reads the CLI’s local `cookies.txt` when you select **连接并读取课程**.
 
-After connecting, use **学习通官网** or **打开学习通** to open the portal with your current account. The chapter’s open icon and **查看原题** take you directly to that chapter. These actions open tabs in a dedicated Chromium window on the local desktop. Disconnecting from the WebUI closes that window.
+After connecting, use **学习通官网** or **打开学习通** to open the portal with your current account. Use the chapter menu to open its official page, quiz, document, reading or live tab. In chapter practice, **在学习通作答** opens the official quiz. These actions open tabs in a dedicated Chromium window on the local desktop. Disconnecting from the WebUI closes that window.
 
 Open **学习任务**, select your courses and choose a mode in **学习设置**.
 
@@ -28,7 +28,7 @@ Open **学习任务**, select your courses and choose a mode in **学习设置**
 
 For a script-only installation, install `requirements.txt` and skip the Playwright install commands. Firefox is required for **静默后台**. Chromium is required for **桌面播放器** and for opening official links with the connected WebUI account. In **待处理事项**, click a chapter title to use your current browser or **用 WebUI 账号打开** to use your connected account in Chromium.
 
-The two background modes keep results in the WebUI and suppress external notifications. You can close the WebUI tab while the local service runs. Use **从 CLI 导入并保存** to import provider and course settings. Quizzes can save drafts or submit according to your answer coverage threshold. Pause, resume, skip or stop a queue from the task panel.
+Background results appear in the WebUI. Enable **后台任务结束或出错时也发送通知** in the notification settings to use your configured provider. You can close the WebUI tab while the local service runs. Quizzes can save drafts or submit according to your answer coverage threshold. Pause, resume, skip or stop a queue from the task panel.
 
 The player opens chapters through the official course catalogue. Background queues prioritize unlocked chapters with outstanding task points. During playback, the task panel shows elapsed time, duration and the speed reported by the player. A finished video counts towards the playback total even if its chapter still has a manual quiz.
 
@@ -40,9 +40,23 @@ Enable **学习通确认完成后再进入本课下一章** alongside automatic 
 
 Opening settings verifies the cached question bank, checks saved provider fields and discovers installed Ollama models. Select a local model to fill the compatible API settings, then save. The model list button reads available model names from a saved compatible API or SiliconFlow endpoint.
 
-Local practice supports bulk input and question-bank suggestions. Account-specific settings and service credentials are stored under `saves/webui-settings/`, with owner-only file permissions on POSIX. External question banks receive the questions and options when queried.
+Local practice supports bulk input and question-bank suggestions for ordinary questions. For protected quizzes, **复习测验** renders the course-provided font locally. Practice responses stay in the browser. Select **在学习通作答** to complete the official quiz. A queue waiting for confirmation offers the same practice and official-page actions. Account-specific settings and service credentials are stored under `saves/webui-settings/`, with owner-only file permissions on POSIX. External providers receive ordinary questions and options when queried. Protected quiz text is excluded from suggestions.
 
 Open **运行记录** for chapter outcomes from browser tasks and local CLI runs. The page refreshes every four seconds and shows the latest 30 runs with up to 100 recent chapter results per run. Progress snapshots live under `saves/webui-runs/`.
+
+### CLI controls in the workspace
+
+Open **学习任务 → CLI 功能对照** for the in-app reference.
+
+| CLI control | WebUI action |
+| --- | --- |
+| `--username`, `--password`, `--use-cookies` | Select phone login or the local CLI session at the sign-in screen. |
+| `--config`, `--list` | Open **学习设置** to import the local `config.ini` or select another INI. An imported `course_list` updates the selection. Alternatively enter comma-separated course IDs, `all` or `*` under **按 CLI 课程 ID 选择**. Review the selection and click **开始学习**. |
+| `--speed`, `--jobs` | Set playback speed and concurrent chapters in **学习设置 → 课程**. The directory-read worker count is separate. |
+| `--notopen-action`, `--retry-interval` | Choose how to handle locked chapters and set the retry interval. |
+| `--verbose`, `--debug` | Enable **记录详细任务日志** to display timestamped steps for the active queue. |
+| `--auto-sign` | **现场事项** lists active check-ins for the selected course and opens the official activities page for personal check-in. Importing this flag enables the pre-run check. |
+| `--add-learning-count`, `--target-count` | Open a chapter from the course directory to revisit it. The WebUI has no automatic target-count mode. |
 
 This fork builds on [Samueli924/chaoxing](https://github.com/Samueli924/chaoxing). The upstream CLI documentation follows.
 

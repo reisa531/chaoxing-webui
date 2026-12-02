@@ -1,26 +1,31 @@
+import { DownOutlined } from "@ant-design/icons";
 import React, { useEffect, useRef, useState } from "react";
-import { Alert, App as AntApp, Button } from "antd";
+import { Alert, App as AntApp, Button, Dropdown, Space } from "antd";
 
 export function OfficialButton({
   owner,
   course,
   chapter,
+  view,
+  views,
   loadDirectory,
   children,
   ...props
 }) {
   const { message } = AntApp.useApp();
   const [opening, setOpening] = useState(false);
-  async function open() {
+  async function open(selectedView) {
     setOpening(true);
     const path =
       chapter == null
-        ? "official"
+        ? course
+          ? `courses/${encodeURIComponent(course)}/official`
+          : "official"
         : `courses/${encodeURIComponent(course)}/chapters/${encodeURIComponent(chapter)}/official`;
     try {
       if (loadDirectory && chapter != null)
         await api(`courses/${encodeURIComponent(course)}/chapters`);
-      await api(path, { owner });
+      await api(path, { owner, view: selectedView });
       message.success("已在本机学习通窗口打开");
     } catch (error) {
       message.error(error.message);
@@ -28,16 +33,37 @@ export function OfficialButton({
       setOpening(false);
     }
   }
-  return (
+  const button = (
     <Button
       title="使用当前账号在本机浏览器中打开"
       {...props}
-      onClick={open}
+      onClick={() => open(view)}
       loading={opening}
       aria-busy={opening}
     >
       {children}
     </Button>
+  );
+  if (!views) return button;
+  return (
+    <Space.Compact>
+      {button}
+      <Dropdown
+        disabled={opening}
+        trigger={["click"]}
+        menu={{
+          items: views,
+          onClick: ({ key }) => open(key),
+        }}
+      >
+        <Button
+          type="text"
+          size="small"
+          aria-label="选择官网内容"
+          icon={<DownOutlined />}
+        />
+      </Dropdown>
+    </Space.Compact>
   );
 }
 

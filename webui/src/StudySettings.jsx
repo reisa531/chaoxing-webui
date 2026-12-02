@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -14,6 +14,8 @@ import {
 import { api, Problem, useLoad } from "./shared";
 
 const names = {
+  verbose: "记录详细任务日志",
+  notify_background: "后台任务结束或出错时也发送通知",
   mode: "学习模式",
   speed: "播放器提供的播放速度",
   jobs: "并行读取课程目录数",
@@ -70,6 +72,8 @@ const nums = {
   likeapi_retry_times: [0, 10, 1],
 };
 const bools = new Set([
+  "verbose",
+  "notify_background",
   "media",
   "quiz",
   "work_redo_enabled",
@@ -176,14 +180,27 @@ export default function StudySettings({ profile, close, saved, course }) {
       [section]: { ...prev[section], [key]: value },
     }));
   }
-  async function importCli() {
+  const picker = useRef(null);
+  const [importMessage, setImportMessage] = useState("");
+  async function importCli(file) {
+    setImportMessage("");
     setBusy(true);
     setError(null);
     try {
-      const result = await api("study/settings/import", {});
+      const result = await api(
+        "study/settings/import",
+        file ? { content: await file.text() } : {},
+      );
       saved(result);
       set(result.settings);
       change({});
+      refresh((v) => v + 1);
+      setImportMessage(
+        [
+          "已导入并保存" + (file ? " " + file.name : " config.ini") + "。",
+          ...(result.importNotes || []),
+        ].join(" "),
+      );
     } catch (e) {
       setError(e);
     } finally {
@@ -334,9 +351,26 @@ export default function StudySettings({ profile, close, saved, course }) {
               恢复账号默认设置
             </Button>
           ) : (
-            <Button disabled={busy} onClick={importCli}>
-              从 CLI 导入并保存
-            </Button>
+            <Space wrap>
+              <Button disabled={busy} onClick={() => importCli()}>
+                从 CLI 导入并保存
+              </Button>
+              <Button disabled={busy} onClick={() => picker.current?.click()}>
+                选择 INI 文件
+              </Button>
+              <input
+                type="file"
+                accept=".ini"
+                hidden
+                ref={picker}
+                aria-label="CLI 配置文件"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) importCli(file);
+                }}
+              />
+            </Space>
           )}
           <Button onClick={close}>取消</Button>
           <Button loading={busy} type="primary" onClick={commit}>
@@ -346,6 +380,9 @@ export default function StudySettings({ profile, close, saved, course }) {
       }
     >
       <Problem error={error} />
+      {importMessage && (
+        <Alert role="status" showIcon type="success" title={importMessage} />
+      )}
       <Form layout="vertical">
         <Tabs
           items={[
@@ -362,6 +399,7 @@ export default function StudySettings({ profile, close, saved, course }) {
                 "notopen_action",
                 "retry_interval",
                 "check_sign",
+                "verbose",
                 ...(cfg.study.mode !== "script"
                   ? ["work_redo_enabled", "work_max_retries"]
                   : []),
@@ -515,7 +553,7 @@ export default function StudySettings({ profile, close, saved, course }) {
               label: "通知",
               children: (
                 <>
-                  <Form.Item label="桌面播放器任务结束或出错时通知">
+                  <Form.Item label="任务结束或出错时的通知服务">
                     <Select
                       aria-label="通知服务"
                       value={cfg.notification.provider}
@@ -529,6 +567,8 @@ export default function StudySettings({ profile, close, saved, course }) {
                       onChange={(v) => update("notification", "provider", v)}
                     />
                   </Form.Item>
+                  {cfg.notification.provider &&
+                    field("study", "notify_background")}
                   {cfg.notification.provider && field("notification", "url")}
                   {cfg.notification.provider === "Telegram" &&
                     field("notification", "tg_chat_id")}

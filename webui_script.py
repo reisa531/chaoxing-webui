@@ -74,7 +74,9 @@ def process_quiz(task, client, page, bank, fields):
             "button:not([disabled]),a,input[type=submit]:not([disabled]),input[type=button]:not([disabled])"
         )
     }
-    if soup.select_one("#cxSecretStyle") or not buttons.intersection(
+    if soup.select_one(
+        "#cxSecretStyle,.singleQuesId .font-cxsecret"
+    ) or not buttons.intersection(
         {"提交", "提交作业", "提交测验", "暂存", "保存", "保存答案"}
     ):
         return "manual"

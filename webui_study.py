@@ -59,6 +59,8 @@ class Task:
         self.current = ""
         self.events = []
         self.lanes = []
+        self.verbose = False
+        self.diagnostics = []
         self.hold = None
         self.strict = False
         self.expect_quiz = False
@@ -75,6 +77,7 @@ class Task:
                 "id": self.id,
                 "quiz": self.quiz,
                 "strict": self.strict,
+                "diagnostics": list(self.diagnostics),
                 "holds": [self.hold] if self.hold else [],
                 "mode": self.mode,
                 "pending": self.pending,
@@ -112,12 +115,31 @@ class Task:
                 for k in ("mediaFinished", "pending", "processed", "skipped", "failed"):
                     result[k] += lane[k]
                 result["holds"].extend(lane["holds"])
+                result["diagnostics"].extend(lane["diagnostics"])
                 result["pendingItems"].extend(lane["pendingItems"])
+            result["diagnostics"] = sorted(
+                result["diagnostics"], key=lambda row: row["time"]
+            )[-200:]
             return result
+
+    def trace(self, message):
+        if self.verbose:
+            with self.condition:
+                self.diagnostics = (
+                    self.diagnostics
+                    + [
+                        {
+                            "time": time.time(),
+                            "chapter": self.current,
+                            "message": message,
+                        }
+                    ]
+                )[-200:]
 
     def note(self, message):
         with self.condition:
             self.detail = message
+            self.trace(message)
             self.events = (self.events + [message])[-60:]
 
     def update_playback(self, sample):
@@ -287,7 +309,10 @@ class StudyManager:
                     task.state = state
                     task.current = ""
                 if (
-                    task.mode == "desktop"
+                    (
+                        task.mode == "desktop"
+                        or config["study"].get("notify_background") == "true"
+                    )
                     and state in ("finished", "failed")
                     and config["notification"]["provider"]
                 ):
@@ -628,6 +653,10 @@ def study_page(mode, client):
 
 def run(task, client, keys, config):
     opts = config["study"]
+    task.verbose = opts.get("verbose") == "true"
+    task.trace(
+        f"模式 {task.mode} · 已选 {len(keys)} 门 · 目录并发 {opts['jobs']} · 章节并发 {opts['chapter_workers']}"
+    )
 
     def read_directory(key):
         isolated = clone_catalog(client)
@@ -663,7 +692,7 @@ def run(task, client, keys, config):
                 if task.mode == "desktop":
                     task.attend(message)
                 else:
-                    task.defer(client.course(key)["title"], message, HOME)
+                    task.defer(client.course(key)["title"], message, HOME, course=key)
     queue = SimpleQueue()
     task.total = sum(len(points) for _, points in directories)
     for key, points in directories:
@@ -682,6 +711,7 @@ def run(task, client, keys, config):
     history = RunHistory(task.total, source="webui")
 
     def consume(lane, catalog, page):
+        lane.verbose = task.verbose
         banks = {}
         while True:
             lane.checkpoint()
@@ -691,6 +721,7 @@ def run(task, client, keys, config):
                 return
             fields = config.get("course_quiz", {}).get(key, config["tiku"])
             if key not in banks:
+                lane.trace("题库顺序：" + fields["provider"])
                 bank = answer_service(fields) if opts["quiz"] == "true" else None
                 if bank and fields["check_llm_connection"] == "true":
                     for provider in getattr(bank, "providers", [bank]):
@@ -750,6 +781,7 @@ def await_confirmation(task, client, key, chapter, reason):
         "chapter": chapter["id"],
         "title": task.current,
         "reason": reason,
+        "quiz": task.expect_quiz,
     }
     task.note(reason)
 

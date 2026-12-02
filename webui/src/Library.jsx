@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Alert,
   AutoComplete,
@@ -33,23 +33,66 @@ const types = {
   completion: "填空题",
   shortanswer: "简答题",
 };
-function Review({ course, chapter, owner, close }) {
+const chapterViews = [
+  { key: "quiz", label: "章节测验" },
+  { key: "document", label: "课件 / 文档" },
+  { key: "read", label: "阅读" },
+  { key: "live", label: "直播" },
+];
+
+export function Review({
+  course,
+  chapter,
+  owner,
+  close,
+  loadDirectory = false,
+}) {
   const [revision, reload] = useState(0);
   const result = useLoad(
-    (signal) =>
-      api(
+    async (signal) => {
+      if (loadDirectory)
+        await api("courses/" + course.key + "/chapters", undefined, signal);
+      return api(
         "courses/" + course.key + "/chapters/" + chapter.id + "/review",
         undefined,
         signal,
-      ),
-    [revision],
+      );
+    },
+    [revision, course.key, chapter.id, loadDirectory],
   );
+  const fonts = result.data?.fonts;
+  const [fontState, setFontState] = useState({});
+  useEffect(() => {
+    let active = true;
+    const loaded = [];
+    setFontState({});
+    for (const [id, data] of Object.entries(fonts || {})) {
+      (async () => {
+        try {
+          const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+          const face = await new FontFace("cxreview-" + id, bytes).load();
+          if (!active) return;
+          document.fonts.add(face);
+          loaded.push(face);
+          setFontState((prev) => ({ ...prev, [id]: "loaded" }));
+        } catch {
+          if (active) setFontState((prev) => ({ ...prev, [id]: "error" }));
+        }
+      })();
+    }
+    return () => {
+      active = false;
+      loaded.forEach((face) => document.fonts.delete(face));
+    };
+  }, [fonts]);
+  const draftKey = (q) => (q.font ? q.id + ":" + q.font : q.id);
   const [answers, save, failed] = useSaved(
     "cx:practice:" + owner + ":" + course.key + ":" + chapter.id,
   );
   const prefs = useLoad(
-    (signal) => api("study/settings", undefined, signal),
-    [],
+    (signal) =>
+      api("courses/" + course.key + "/quiz-settings", undefined, signal),
+    [course.key],
   );
   const [bulk, setBulk] = useState("");
   const [manualOpen, showManual] = useState(null);
@@ -117,8 +160,8 @@ function Review({ course, chapter, owner, close }) {
           (q.type !== "multiple" && chosen.length !== 1)
         )
           continue;
-        next[q.id] = q.type === "multiple" ? chosen : chosen[0];
-      } else next[q.id] = val;
+        next[draftKey(q)] = q.type === "multiple" ? chosen : chosen[0];
+      } else next[draftKey(q)] = val;
       used++;
     }
     save(next);
@@ -139,17 +182,20 @@ function Review({ course, chapter, owner, close }) {
           owner={owner}
           course={course.key}
           chapter={chapter.id}
+          view="quiz"
         >
-          查看原题 ↗
+          在学习通作答 ↗
         </OfficialButton>
       </div>
       <p className="muted">练习答案仅保存在这个浏览器。</p>
       {!!result.data?.questions.length && (
         <>
           <div className="practice-tools">
-            <Button loading={bankBusy} onClick={suggest}>
-              题库自动填写
-            </Button>
+            {result.data.questions.some((q) => !q.font) && (
+              <Button loading={bankBusy} onClick={suggest}>
+                题库自动填写
+              </Button>
+            )}
             <Button
               onClick={() =>
                 showManual(
@@ -202,7 +248,19 @@ function Review({ course, chapter, owner, close }) {
         />
       )}
       {result.data?.questions.map((q, i) => {
-        const set = (value) => save({ ...answers, [q.id]: value });
+        const key = draftKey(q);
+        const set = (value) => save({ ...answers, [key]: value });
+        if (q.font && fontState[q.font] !== "loaded")
+          return (
+            <p key={q.id}>
+              {fontState[q.font] === "error"
+                ? "原题字体加载失败，请在学习通作答。"
+                : "正在加载原题字体…"}
+            </p>
+          );
+        const font = q.font
+          ? { fontFamily: "cxreview-" + q.font + ", sans-serif" }
+          : undefined;
         const options = q.options.length
           ? q.options
           : q.type === "judgement"
@@ -211,26 +269,40 @@ function Review({ course, chapter, owner, close }) {
         return (
           <fieldset className="question" key={q.id}>
             <legend>
-              {i + 1}. {q.title}
+              {i + 1}. <span style={font}>{q.title}</span>
             </legend>
             <Tag>{types[q.type] || "练习题"}</Tag>
             {options.length && q.type === "multiple" ? (
               <Checkbox.Group
-                value={answers[q.id] || []}
+                value={answers[key] || []}
                 onChange={set}
-                options={options}
+                options={
+                  font
+                    ? options.map((value) => ({
+                        value,
+                        label: <span style={font}>{value}</span>,
+                      }))
+                    : options
+                }
               />
             ) : options.length && ["single", "judgement"].includes(q.type) ? (
               <Radio.Group
-                value={answers[q.id]}
+                value={answers[key]}
                 onChange={(e) => set(e.target.value)}
-                options={options}
+                options={
+                  font
+                    ? options.map((value) => ({
+                        value,
+                        label: <span style={font}>{value}</span>,
+                      }))
+                    : options
+                }
               />
             ) : (
               <Input.TextArea
                 aria-label={"第 " + (i + 1) + " 题练习答案"}
                 autoSize={{ minRows: 2, maxRows: 6 }}
-                value={answers[q.id] || ""}
+                value={answers[key] || ""}
                 placeholder="写下你的练习答案"
                 onChange={(e) => set(e.target.value)}
               />
@@ -328,6 +400,7 @@ function Contents({
                   owner={owner}
                   course={course.key}
                   chapter={p.id}
+                  views={chapterViews}
                 />
               </div>
             )}

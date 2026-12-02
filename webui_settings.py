@@ -36,6 +36,8 @@ STUDY = {
     "work_redo_enabled": "false",
     "work_max_retries": "1",
     "check_sign": "false",
+    "verbose": "false",
+    "notify_background": "false",
     "media": "true",
     "quiz": "true",
 }
@@ -225,12 +227,20 @@ def notify(fields, message):
         service.send(message)
 
 
-def import_cli(owner, folder=PROFILES, source=Path("config.ini")):
+def import_cli(
+    owner, folder=PROFILES, source=Path("config.ini"), *, content=None, catalog=None
+):
+    from main import str_to_bool
+
     parser = configparser.ConfigParser(interpolation=None)
     try:
-        if not parser.read(source, encoding="utf8"):
+        if content is not None:
+            if not isinstance(content, str) or not content.strip():
+                raise CatalogError("配置文件为空。", 400)
+            parser.read_string(content.lstrip("\ufeff"))
+        elif not parser.read(source, encoding="utf-8-sig"):
             raise CatalogError("本机没有 config.ini。", 404)
-    except configparser.Error as exc:
+    except (configparser.Error, UnicodeError) as exc:
         raise CatalogError("命令行配置文件格式无效。", 400) from exc
     supported = defaults()
     patch = {}
@@ -245,4 +255,25 @@ def import_cli(owner, folder=PROFILES, source=Path("config.ini")):
             }
     if parser.has_option("common", "auto_sign"):
         patch["study"]["check_sign"] = parser["common"]["auto_sign"]
-    return save(owner, patch, folder)
+    if parser.has_option("common", "jobs"):
+        patch["study"]["chapter_workers"] = patch["study"].pop("jobs")
+    for section, fields in patch.items():
+        for k, v in fields.items():
+            if supported[section][k] in ("true", "false"):
+                fields[k] = "true" if str_to_bool(v) else "false"
+    selection = None
+    ids = parser.get("common", "course_list", fallback="").strip()
+    if ids and catalog is not None:
+        selection = catalog.select_courses(ids)
+    if not any(patch.values()) and selection is None:
+        raise CatalogError("INI 中没有可导入的学习、题库或通知设置。", 400)
+    result = save(owner, patch, folder)
+    notices = []
+    if patch.get("study", {}).get("check_sign") == "true":
+        notices.append("已启用签到活动检查，签到请在官网完成。")
+    if str_to_bool(parser.get("common", "add_learning_count", fallback="false")):
+        notices.append("网页可从目录重读章节，INI 的目标访问次数不执行。")
+    result["importNotes"] = notices
+    if selection is not None:
+        result["selectedCourses"] = selection
+    return result

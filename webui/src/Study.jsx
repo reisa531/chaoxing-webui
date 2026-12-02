@@ -14,6 +14,7 @@ import {
 } from "antd";
 import { PlayCircleOutlined, SettingOutlined } from "@ant-design/icons";
 import { api, OfficialButton, Problem, useLoad } from "./shared";
+import { Review } from "./Library";
 import StudySettings, { banks } from "./StudySettings";
 const states = {
   running: "运行中",
@@ -53,6 +54,9 @@ export default function Study({ account, initialCourse }) {
     [single],
   );
 
+  const [activities, setActivities] = useState(null);
+  const [ids, setIds] = useState("");
+  const [reviewItem, showReview] = useState(null);
   const [courseEditor, setCourseEditor] = useState(null);
   useEffect(() => {
     const ctl = new AbortController();
@@ -109,6 +113,30 @@ export default function Study({ account, initialCourse }) {
         ? "自动提交 ≥ " + Math.round(Number(cfg.cover_rate) * 100) + "%"
         : "手动提交")
     );
+  }
+  async function readCheckins() {
+    setBusy(true);
+    fail(null);
+    try {
+      const list = await api("courses/" + single + "/checkins");
+      setActivities({ key: single, list });
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function selectIds() {
+    setBusy(true);
+    fail(null);
+    try {
+      const r = await api("courses/select", { ids });
+      select(r.courses);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
   }
   async function control(op, lane) {
     ++epoch.current;
@@ -197,6 +225,27 @@ export default function Study({ account, initialCourse }) {
           >
             全选当前列表
           </Checkbox>
+          <details>
+            <summary>按 CLI 课程 ID 选择</summary>
+            <Space.Compact block>
+              <Input
+                aria-label="课程 ID 列表"
+                placeholder="多个 ID 用逗号分隔，或输入 all"
+                disabled={!!active}
+                value={ids}
+                onChange={(e) => setIds(e.target.value)}
+                onPressEnter={() =>
+                  !active && !busy && ids.trim() && selectIds()
+                }
+              />
+              <Button
+                disabled={busy || !!active || !ids.trim()}
+                onClick={selectIds}
+              >
+                选择
+              </Button>
+            </Space.Compact>
+          </details>
           <div className="study-courses">
             {matches.map((c) => (
               <div key={c.key} className="study-course-row">
@@ -212,7 +261,9 @@ export default function Study({ account, initialCourse }) {
                   }
                 >
                   <strong>{c.title}</strong>
-                  <small>{c.teacher}</small>
+                  <small>
+                    {c.teacher} · ID {c.key.split("-")[0]}
+                  </small>
                 </Checkbox>
                 <div className="course-quiz-summary">
                   <small>{quizSummary(c.key)}</small>
@@ -388,15 +439,25 @@ export default function Study({ account, initialCourse }) {
                             description={
                               <>
                                 {h.reason} 每 30 秒自动核对。
+                                {h.quiz && (
+                                  <Button
+                                    type="link"
+                                    size="small"
+                                    onClick={() => showReview(h)}
+                                  >
+                                    本章练习
+                                  </Button>
+                                )}
                                 <OfficialButton
                                   size="small"
                                   type="link"
                                   owner={account.owner}
                                   course={h.course}
+                                  view={h.quiz ? "quiz" : undefined}
                                   chapter={h.chapter}
                                   loadDirectory
                                 >
-                                  打开本章
+                                  {h.quiz ? "在学习通作答" : "打开本章"}
                                 </OfficialButton>
                               </>
                             }
@@ -424,6 +485,11 @@ export default function Study({ account, initialCourse }) {
                                     owner={account.owner}
                                     course={item.course}
                                     chapter={item.chapter}
+                                    view={
+                                      item.course && !item.chapter
+                                        ? "activities"
+                                        : undefined
+                                    }
                                     loadDirectory
                                   >
                                     用 WebUI 账号打开
@@ -431,6 +497,22 @@ export default function Study({ account, initialCourse }) {
                                 </li>
                               ))}
                             </ul>
+                          </details>
+                        )}
+                        {!!job.diagnostics?.length && (
+                          <details>
+                            <summary>
+                              详细日志（{job.diagnostics.length}）
+                            </summary>
+                            <ol className="study-events">
+                              {job.diagnostics.map((d, i) => (
+                                <li key={i}>
+                                  {new Date(d.time * 1000).toLocaleTimeString()}{" "}
+                                  {d.chapter && d.chapter + " · "}
+                                  {d.message}
+                                </li>
+                              ))}
+                            </ol>
                           </details>
                         )}
                         <ul className="study-events">
@@ -496,13 +578,94 @@ export default function Study({ account, initialCourse }) {
                 ),
               },
               {
+                key: "cli",
+                label: "CLI 功能对照",
+                children: (
+                  <dl className="cli-features">
+                    {[
+                      [
+                        "登录和配置（-u、-p、--use-cookies、-c）",
+                        "登录页支持手机号、密码或本机 Cookie。学习设置可导入 config.ini，也可选择其他 INI。",
+                      ],
+                      [
+                        "选课（-l、--list）",
+                        "输入课程 ID，同课多个班级会一起选中；单独输入 all 或 * 可选择全部。点击开始学习才会启动。",
+                      ],
+                      [
+                        "音视频、倍速和并发（-s、-j）",
+                        "学习设置 → 课程可选播放器倍速和同时学习的章节数。进度取自官方播放器。",
+                      ],
+                      [
+                        "未开放章节（-a、--retry-interval）",
+                        "学习设置 → 课程可选等待、重试或跳过，并设置重试间隔。",
+                      ],
+                      [
+                        "测验和保护字体",
+                        "课程题库设置可选 Provider、顺序、覆盖率、暂存或提交。受保护题文可在本章练习中按原字形阅读，正式答题在学习通完成。",
+                      ],
+                      [
+                        "手动输入、错题重做",
+                        "章节复习支持逐题和批量输入；播放器模式可配置使用官网重做按钮和最多重做次数。",
+                      ],
+                      [
+                        "文档、阅读和直播",
+                        "从章节目录打开对应的官方内容。需要本人处理的任务会显示在任务页。",
+                      ],
+                      [
+                        "签到（--auto-sign）",
+                        "开始前检查进行中的签到，并提示本人在学习通完成。",
+                      ],
+                      [
+                        "章节访问次数（-lc / --add-learning-count、-tc / --target-count）",
+                        "可以从目录打开章节重读。按目标次数自动制造访问记录未接入。",
+                      ],
+                      [
+                        "通知、调试和帮助（-v、--debug、-h）",
+                        "学习设置可配置通知和详细日志。运行记录保存章节结果，本页可查 CLI 选项对应的入口。",
+                      ],
+                    ].map(([key, value]) => (
+                      <div key={key}>
+                        <dt>{key}</dt>
+                        <dd>{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ),
+              },
+              {
                 key: "onsite",
                 label: "现场事项",
                 children: (
                   <div className="study-onsite">
-                    <h3>阅读、签到与验证</h3>
+                    <h3>课程签到</h3>
+                    {single ? (
+                      <>
+                        <Space wrap>
+                          <Button disabled={busy} onClick={readCheckins}>
+                            查看进行中的签到
+                          </Button>
+                          <OfficialButton
+                            owner={account.owner}
+                            course={single}
+                            view="activities"
+                          >
+                            打开官方课程活动
+                          </OfficialButton>
+                        </Space>
+                        {activities?.key === single && (
+                          <p>
+                            {activities.list.length
+                              ? activities.list.join("、")
+                              : "当前没有进行中的签到。"}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p>选择一门课程可查看当前签到活动。</p>
+                    )}
+                    <h3>阅读与验证</h3>
                     <p>
-                      后台任务会继续处理下一章。需要本人操作的内容可在「待处理事项」里打开；链接使用当前浏览器的学习通账号。
+                      普通队列会把需要本人操作的内容列在「待处理事项」。开启提交确认后，当前课程会等学习通确认再继续。
                     </p>
                     <h3>学习时长与访问次数</h3>
                     <p>
@@ -518,6 +681,15 @@ export default function Study({ account, initialCourse }) {
           />
         </section>
       </div>
+      {reviewItem && (
+        <Review
+          owner={account.owner}
+          course={{ key: reviewItem.course }}
+          chapter={{ id: reviewItem.chapter, title: reviewItem.title }}
+          loadDirectory
+          close={() => showReview(null)}
+        />
+      )}
       {courseEditor && (
         <StudySettings
           profile={courseEditor.data}
@@ -544,7 +716,10 @@ export default function Study({ account, initialCourse }) {
         <StudySettings
           profile={profile}
           close={() => open(false)}
-          saved={(data) => setProfile((prev) => ({ ...prev, ...data }))}
+          saved={(data) => {
+            setProfile((prev) => ({ ...prev, ...data }));
+            if (data.selectedCourses && !active) select(data.selectedCourses);
+          }}
         />
       )}
     </>

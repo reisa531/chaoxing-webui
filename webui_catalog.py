@@ -1,5 +1,7 @@
 """Read a signed-in user's course catalogue and practice questions."""
 
+import base64
+import re
 from hashlib import sha256
 from urllib.parse import urlencode, urlparse
 
@@ -11,21 +13,28 @@ from api.cipher import AESCipher
 from api.config import GlobalConst
 from api.cookies import use_cookies
 from api.decode import decode_course_card, decode_questions_info
+from api.process import pending_sign_activities
+from webui_quiz import TYPES
 
 PORTAL = "https://mooc1.chaoxing.com"
 HOME = "https://i.chaoxing.com/"
 
 
-def chapter_url(course, chapter):
+def chapter_url(course, chapter=None):
     params = {
         "courseid": course["courseId"],
         "clazzid": course["clazzId"],
         "cpi": course["cpi"],
-        "ut": "s",
     }
+    if chapter is None:
+        return (
+            PORTAL
+            + "/visit/stucoursemiddle?"
+            + urlencode({**params, "ismooc2": 1, "v": 2})
+        )
     return (
         "https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse?"
-        + urlencode(params)
+        + urlencode({**params, "ut": "s"})
         + "#cur"
         + str(chapter)
     )
@@ -110,6 +119,25 @@ class Catalog:
             }
             for key, c in self.courses.items()
         ]
+
+    def select_courses(self, value):
+        from api.exceptions import InputFormatError
+        from main import filter_courses
+
+        if not isinstance(value, str) or not value.strip():
+            raise CatalogError("请输入课程 ID，或输入 all 选择全部课程。", 400)
+        ids = value.replace("，", ",").split(",")
+        try:
+            courses = filter_courses(list(self.courses.values()), ids)
+        except InputFormatError as exc:
+            raise CatalogError(str(exc).split("可用课程如下")[0], 400) from exc
+        return [f"{c['courseId']}-{c['clazzId']}" for c in courses]
+
+    def active_checkins(self, key):
+        items = pending_sign_activities(
+            Chaoxing.get_activity_list(self.course(key), session=self.http)
+        )
+        return [item["name"] for item in items]
 
     def course(self, key):
         if key not in self.courses:
@@ -219,6 +247,7 @@ class Catalog:
     def review(self, key, chapter):
         c = self.course_for_open_chapter(key, chapter)
         questions = []
+        fonts = {}
         seen = set()
         unavailable = 0
         for jobs, info in self.cards(c, chapter, include_passed_work=True):
@@ -228,13 +257,29 @@ class Catalog:
                 job_id = str(job["jobid"])
                 seen.add(job["jobid"])
                 page = self.work_page(c, chapter, job, info)
-                items = review_questions(page.text)
+                soup = BeautifulSoup(page.text, "lxml")
+                style = soup.select_one("style#cxSecretStyle")
+                protected = (
+                    style is not None or soup.select_one(".font-cxsecret") is not None
+                )
+                font_id = None
+                if protected:
+                    font = display_font(style.get_text() if style is not None else "")
+                    if not font:
+                        unavailable += 1
+                        continue
+                    font_id, encoded = font
+                    fonts[font_id] = encoded
+                    items = visible_questions(soup)
+                else:
+                    items = review_questions(page.text)
                 if not items:
                     unavailable += 1
                 for idx, item in enumerate(items):
                     questions.append(
                         {
                             "id": f"{job_id}-{item['id'] or idx}",
+                            **({"font": font_id} if font_id else {}),
                             "type": item["type"],
                             "title": practice_text(item["title"]),
                             "options": [
@@ -242,13 +287,43 @@ class Catalog:
                             ],
                         }
                     )
-        return {"questions": questions, "unavailable": unavailable}
+        return {
+            "questions": questions,
+            "unavailable": unavailable,
+            **({"fonts": fonts} if fonts else {}),
+        }
 
 
 def review_questions(html):
     soup = BeautifulSoup(html, "lxml")
     if soup.select_one("form .singleQuesId .TiMu"):
         return decode_questions_info(html)["questions"]
+    return visible_questions(soup)
+
+
+def display_font(css):
+    match = re.search(
+        r"""url\(\s*['"]?data:[^,()]{1,100};base64,([A-Za-z0-9+/=\s]+)['"]?\s*\)""",
+        css,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    encoded = "".join(match[1].split())
+    if len(encoded) > 4_000_000:
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return None
+    if data[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"wOFF", b"wOF2"):
+        return None
+    return sha256(data).hexdigest(), encoded
+
+
+def visible_questions(soup):
+    for image in soup.select(".singleQuesId img"):
+        image.replace_with("〔图片见原题〕")
     questions = []
     for node in soup.select(".singleQuesId"):
         heading = node.select_one(".Zy_TItle, .newZy_TItle")
@@ -256,10 +331,11 @@ def review_questions(html):
             continue
         if heading.name == "span" and heading.parent is not None:
             heading = heading.parent
+        kind = node.select_one(".TiMu")
         questions.append(
             {
                 "id": node.get("data", ""),
-                "type": "unknown",
+                "type": TYPES.get(kind.get("data"), "unknown") if kind else "unknown",
                 "title": heading.get_text(" ", strip=True),
                 "options": "\n".join(
                     li.get_text(" ", strip=True) for li in node.select("ul li")
