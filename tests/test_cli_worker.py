@@ -14,24 +14,25 @@ from webui_settings import defaults
 # Only the upstream reads are replaced. The child executes the real CLI entry point,
 # scheduler, control loop and chapter handler without contacting a course.
 OFFLINE_SITE = """
-import os, sys, time
-from pathlib import Path
-from webui_catalog import Catalog
-from api.run_history import RunHistory
-import webui_study
-root = Path(os.environ["CX_FIXTURE_DIR"])
-def contents(self, key):
-    assert sys.argv[1] == "--queue-worker"
-    assert self.http.cookies.get("example") == "private-fixture-cookie"
-    return [dict(id=i, title=i, visited=True, locked=False, url="fixture") for i in ("one","two")]
-def cards(self, course, chapter, **kwargs):
-    (root / "entered").write_text(chapter)
-    while not (root / "release").exists():
-        time.sleep(.02)
-    yield [], {}
-Catalog.contents = contents
-Catalog.cards = cards
-webui_study.RunHistory = lambda total, **kw: RunHistory(total, root / "history", **kw)
+import sys
+if sys.argv[1:2] == ["--queue-worker"]:
+    import os, time
+    from pathlib import Path
+    from webui_catalog import Catalog
+    from api.run_history import RunHistory
+    import webui_study
+    root = Path(os.environ["CX_FIXTURE_DIR"])
+    def contents(self, key):
+        assert self.http.cookies.get("example") == "private-fixture-cookie"
+        return [dict(id=i, title=i, visited=True, locked=False, url="fixture") for i in ("one","two")]
+    def cards(self, course, chapter, **kwargs):
+        (root / "entered").write_text(chapter)
+        while not (root / "release").exists():
+            time.sleep(.02)
+        yield [], {}
+    Catalog.contents = contents
+    Catalog.cards = cards
+    webui_study.RunHistory = lambda total, **kw: RunHistory(total, root / "history", **kw)
 """
 
 
