@@ -4,7 +4,6 @@ import re
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from queue import Empty, SimpleQueue
 from threading import Condition, Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -178,6 +177,16 @@ class Task:
                             lane.control(op)
             self.condition.notify_all()
 
+    def skip_lane(self, lane_id, current):
+        with self.condition:
+            lane = next((entry for entry in self.lanes if entry.id == lane_id), None)
+            if not lane or self.state != "running":
+                raise CatalogError("正在运行的章节已更换。", 409)
+            with lane.condition:
+                if not current or lane.current != current:
+                    raise CatalogError("正在运行的章节已更换。", 409)
+                lane.control("skip")
+
     def checkpoint(self):
         paused_media = []
         with self.condition:
@@ -279,7 +288,7 @@ class StudyManager:
                 if task.state not in DONE and task.state != "stopping":
                     task.control("stop")
 
-    def start(self, catalog, keys, config):
+    def start(self, catalog, keys, config, *, task_id=None):
         if (
             not isinstance(keys, list)
             or not keys
@@ -291,6 +300,8 @@ class StudyManager:
             if existing and existing.snapshot()["state"] not in DONE:
                 raise CatalogError("当前账号已有学习任务。", 409)
             task = Task(config["study"].get("mode", "quiet"))
+            if task_id is not None:
+                task.id = task_id
             client = clone_catalog(catalog)
             self.tasks[catalog.owner] = task
 
@@ -317,6 +328,7 @@ class StudyManager:
                 with task.condition:
                     task.state = state
                     task.current = ""
+                    task.hold = task.playback = task.quiz = None
                 if (
                     (
                         task.mode == "desktop"
@@ -333,7 +345,8 @@ class StudyManager:
                     except Exception:
                         task.note("外部通知发送失败。")
 
-            Thread(target=worker, name="webui-study", daemon=True).start()
+            task.worker_thread = Thread(target=worker, name="study", daemon=True)
+            task.worker_thread.start()
             return task.snapshot()
 
 
@@ -681,6 +694,8 @@ def study_page(mode, client):
 
 
 def run(task, client, keys, config):
+    from main import ChapterTask, JobProcessor
+
     opts = config["study"]
     task.verbose = opts.get("verbose") == "true"
     task.trace(
@@ -722,32 +737,29 @@ def run(task, client, keys, config):
                     task.attend(message)
                 else:
                     task.defer(client.course(key)["title"], message, HOME, course=key)
-    queue = SimpleQueue()
+    groups = []
     task.total = sum(len(points) for _, points in directories)
     for key, points in directories:
         fields = config.get("course_quiz", {}).get(key, config["tiku"])
         if strict_order(opts, fields):
             if points:
-                queue.put((key, points))
+                groups.append((key, points))
             continue
         if task.mode != "desktop" and "start_chapter" not in config:
             points = sorted(
                 points, key=lambda p: (p["locked"], not p.get("pendingCount"))
             )
         for chapter in points:
-            queue.put((key, [chapter]))
-    groups = queue.qsize()
-    history = RunHistory(task.total, source="webui")
+            groups.append((key, [chapter]))
+    history = RunHistory(task.total, source=config.get("history_source", "webui"), run_id=task.id)
 
-    def consume(lane, catalog, page):
+    def consume(lane, catalog, page, process_queue):
         lane.verbose = task.verbose
         banks = {}
-        while True:
+
+        def process_group(item):
             lane.checkpoint()
-            try:
-                key, chapters = queue.get_nowait()
-            except Empty:
-                return
+            key, chapters = groups[item.index]
             fields = config.get("course_quiz", {}).get(key, config["tiku"])
             if key not in banks:
                 lane.trace("题库顺序：" + fields["provider"])
@@ -773,19 +785,34 @@ def run(task, client, keys, config):
                 if lane is not task:
                     task.note(f"{chapter['title']} · {lane.detail}")
 
+        process_queue(process_group)
+
+    def run_workers(width, process_queue):
+        with study_page(task.mode, client) as page:
+            if width == 1:
+                consume(task, client, page, process_queue)
+            else:
+                task.note(f"章节队列已启动，同时处理最多 {width} 章")
+                concurrent_chapters(
+                    task, client, page, width,
+                    lambda lane, cat, tab: consume(lane, cat, tab, process_queue),
+                )
+
     try:
-        if task.total:
-            width = (
-                min(int(opts.get("chapter_workers", "1")), groups)
-                if task.mode != "desktop"
-                else 1
+        if groups:
+            entries = [
+                ChapterTask(i, points[0], client.course(key))
+                for i, (key, points) in enumerate(groups)
+            ]
+            processor = JobProcessor(
+                client, entries, {
+                    "jobs": int(opts["chapter_workers"]) if task.mode != "desktop" else 1,
+                    "speed": float(opts["speed"]),
+                    "notopen_action": opts["notopen_action"],
+                    "retry_interval": float(opts["retry_interval"]),
+                },
             )
-            with study_page(task.mode, client) as page:
-                if width == 1:
-                    consume(task, client, page)
-                else:
-                    task.note(f"章节队列已启动，同时处理最多 {width} 章")
-                    concurrent_chapters(task, client, page, width, consume)
+            processor.run(run_workers=run_workers)
     except BaseException:
         history.finish("interrupted")
         raise

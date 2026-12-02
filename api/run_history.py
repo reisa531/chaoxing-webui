@@ -17,9 +17,9 @@ def now():
 
 
 class RunHistory:
-    def __init__(self, total, folder=RUNS, *, source="cli"):
+    def __init__(self, total, folder=RUNS, *, source="cli", run_id=None):
         self.lock = Lock()
-        self.path = folder / f"{uuid4().hex}.json"
+        self.path = folder / f"{run_id or uuid4().hex}.json"
         self.available = True
         self.state = {
             "id": self.path.stem,

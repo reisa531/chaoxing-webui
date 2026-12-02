@@ -122,7 +122,7 @@ class CliControlsTest(unittest.TestCase):
 
     def test_single_chapter_action_never_falls_back_to_a_whole_course(self):
         fields = {"courses": ["12-21"], "startChapter": "9"}
-        with patch.object(StudyManager, "start", return_value={"state": "running"}) as start:
+        with patch("webui_server.CliStudyManager.start", return_value={"state": "running"}) as start:
             self.assertEqual(self.post("study/chapter", {"courses": ["12-21"]}).status_code, 400)
             start.assert_not_called()
             self.assertEqual(self.post("study/chapter", fields).status_code, 201)

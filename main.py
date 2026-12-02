@@ -8,6 +8,7 @@ import time
 import traceback
 from dataclasses import dataclass
 from typing import Any
+from queue import Empty
 from tqdm import tqdm
 from api.answer import Tiku
 from api.base import Chaoxing, Account, StudyResult
@@ -370,12 +371,18 @@ class JobProcessor:
         self.config = config
         self.retry_interval = config.get("retry_interval", 1.0)
 
-    def run(self):
+    def run(self, *, run_workers=None):
         for task in self.tasks:
             self.task_queue.put(task)
 
+        if run_workers is not None:
+            # Player sessions must run on their owning thread. The caller supplies
+            # the workers, while the CLI owns the priority and distribution of jobs.
+            run_workers(min(self.worker_num, len(self.tasks)), self.worker_thread)
+            return
+
         for i in range(self.worker_num):
-            thread = threading.Thread(target=self.worker_thread, daemon=True)
+            thread = threading.Thread(target=log_error(self.worker_thread), daemon=True)
             self.threads.append(thread)
             thread.start()
 
@@ -391,15 +398,22 @@ class JobProcessor:
             self.history.record(task.course["title"], task.point["title"], outcome)
         self.task_queue.task_done()
 
-    @log_error
-    def worker_thread(self):
+    def take_tasks(self, block):
         while True:
             try:
-                task = self.task_queue.get()
-            except ShutDown:
-                logger.info("Queue shut down")
+                task = self.task_queue.get(block=block)
+            except (Empty, ShutDown):
                 return
+            yield task
 
+    def worker_thread(self, chapter_handler=None):
+        for task in self.take_tasks(block=chapter_handler is None):
+            if chapter_handler is not None:
+                try:
+                    chapter_handler(task)
+                finally:
+                    self.task_queue.task_done()
+                continue
             if self.history:
                 self.history.studying(task.course["title"], task.point["title"])
             task.result = process_chapter(self.chaoxing, task.course, task.point, self.speed)
@@ -710,4 +724,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--queue-worker"] and len(sys.argv) in (2, 3):
+        from api.queue_worker import worker_main
+        worker_main(*sys.argv[2:])
+    else:
+        main()

@@ -11,12 +11,12 @@ from flask import Flask, jsonify, request, send_from_directory, session
 
 import webui_settings as profiles
 from api.config import GlobalConst
+from api.queue_worker import CliStudyManager
 from api.run_history import recent_runs
 from webui_browser import OFFICIAL_VIEWS, OfficialBrowser, browser_cookies
 from webui_catalog import HOME, Catalog, CatalogError, chapter_url
 from webui_providers import discover, model_catalog
 from webui_quiz import choice_indexes
-from webui_study import StudyManager
 
 ROOT = Path(__file__).resolve().parent
 SESSION_TTL = 8 * 3600
@@ -36,21 +36,16 @@ def create_app(
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
         MAX_CONTENT_LENGTH=32768,
     )
-    study = study_manager or StudyManager()
+    study = study_manager or CliStudyManager(Path(profile_folder) / "queue")
     clients = {}
     registry = Lock()
 
-    def expire(key, keep_owner=None):
+    def expire(key):
         item = clients.pop(key, None)
         if item:
             item["browser"].close()
             if item["timer"]:
                 item["timer"].cancel()
-            owner = item["catalog"].owner
-            if owner != keep_owner and not any(
-                other["catalog"].owner == owner for other in clients.values()
-            ):
-                study.stop_session(owner)
 
     def schedule_expiry(key, item, delay):
         def check():
@@ -148,8 +143,8 @@ def create_app(
             for key in [
                 k for k, v in clients.items() if monotonic() - v["used"] > SESSION_TTL
             ]:
-                expire(key, keep_owner=client.owner)
-            expire(session.get("client"), keep_owner=client.owner)
+                expire(key)
+            expire(session.get("client"))
             key = secrets.token_urlsafe(24)
             clients[key] = {
                 "catalog": client,
@@ -172,7 +167,6 @@ def create_app(
             if closed:
                 closed.result()
             with item["lock"]:
-                study.stop_session(item["catalog"].owner)
                 item["catalog"].http.close()
         return {"connected": False}
 
@@ -429,16 +423,7 @@ def create_app(
         if not task or task.id != task_id:
             raise CatalogError("找不到这个学习任务。", 404)
         fields = request.get_json(silent=True)
-        with task.condition:
-            lane = next((x for x in task.lanes if x.id == lane_id), None)
-            if (
-                not lane
-                or not isinstance(fields, dict)
-                or fields.get("current") != lane.current
-                or task.state != "running"
-            ):
-                raise CatalogError("正在运行的章节已更换。", 409)
-            lane.control("skip")
+        task.skip_lane(lane_id, fields.get("current") if isinstance(fields, dict) else None)
         return task.snapshot()
 
     @app.get("/api/runs")

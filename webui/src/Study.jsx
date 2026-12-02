@@ -54,6 +54,7 @@ export default function Study({ account, initialCourse }) {
   const idDetails = useRef(null);
   const idInput = useRef(null);
   const epoch = useRef(0);
+  const attached = useRef(null);
   const single = keys.length === 1 ? keys[0] : null;
   const [from, startFrom] = useState(null);
   const directory = useLoad(
@@ -82,6 +83,16 @@ export default function Study({ account, initialCourse }) {
         const v = await api("study", undefined, ctl.signal);
         if (!ctl.signal.aborted && seq === epoch.current) {
           setJob(v);
+          if (
+            v?.courses &&
+            !terminal.includes(v.state) &&
+            attached.current !== v.id
+          ) {
+            attached.current = v.id;
+            select(v.courses);
+            if (v.startChapter && v.courses.length === 1)
+              startFrom({ course: v.courses[0], id: v.startChapter });
+          }
           setReady(true);
         }
       } catch (e) {
@@ -203,6 +214,13 @@ export default function Study({ account, initialCourse }) {
     (c.title + " " + c.teacher).includes(query.trim()),
   );
   const mode = active ? job.mode : profile?.settings.study.mode;
+  const lanes = job?.lanes?.length
+    ? job.lanes
+    : job?.current &&
+        (job.quiz || job.playback) &&
+        !terminal.includes(job.state)
+      ? [job]
+      : [];
   const done = job
     ? job.processed + job.skipped + job.failed + (job.pending || 0)
     : 0;
@@ -376,7 +394,10 @@ export default function Study({ account, initialCourse }) {
                           </Tag>
                         </div>
                         <p>
-                          已检查 {done} / {job.total} 个章节
+                          {job.engine === "cli" && "CLI 后台 · "}
+                          {!job.total && !terminal.includes(job.state)
+                            ? "正在读取章节目录"
+                            : `已检查 ${done} / ${job.total} 个章节`}
                         </p>
                         <Progress
                           percent={
@@ -398,29 +419,15 @@ export default function Study({ account, initialCourse }) {
                             title={job.detail}
                           />
                         )}
-                        {job.playback && (
-                          <p className="playback-status">
-                            {job.state === "paused" || job.playback.paused
-                              ? "暂停"
-                              : job.playback.buffering
-                                ? "缓冲中"
-                                : "播放中"}
-                            {" · "}
-                            {clock(job.playback.position)}
-                            {job.playback.duration != null &&
-                              " / " + clock(job.playback.duration)}
-                            {" · "}
-                            {job.playback.rate}×
-                          </p>
-                        )}
-                        {(job.lanes || []).map((lane) => {
+                        {lanes.map((lane) => {
                           const m = lane.playback;
                           const q = lane.quiz;
                           const total = m?.duration || q?.total;
                           const position = m?.position ?? q?.queried;
                           const value = m
                             ? clock(m.position) +
-                              (m.duration ? " / " + clock(m.duration) : "")
+                              (m.duration ? " / " + clock(m.duration) : "") +
+                              (m.rate ? " · " + m.rate + "×" : "")
                             : q
                               ? q.queried + " / " + q.total + " 题"
                               : null;
@@ -449,15 +456,19 @@ export default function Study({ account, initialCourse }) {
                                   size="small"
                                 />
                               )}
-                              <Button
-                                size="small"
-                                disabled={
-                                  busy || lane.strict || job.state !== "running"
-                                }
-                                onClick={() => control("skip", lane)}
-                              >
-                                跳过本章
-                              </Button>
+                              {lane.id !== job.id && (
+                                <Button
+                                  size="small"
+                                  disabled={
+                                    busy ||
+                                    lane.strict ||
+                                    job.state !== "running"
+                                  }
+                                  onClick={() => control("skip", lane)}
+                                >
+                                  跳过本章
+                                </Button>
+                              )}
                             </div>
                           );
                         })}
