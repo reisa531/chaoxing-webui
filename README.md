@@ -16,6 +16,8 @@ python webui_server.py
 
 Open [the local workspace](http://127.0.0.1:8765). The server listens on the loopback interface. Browser sessions stay in server memory. The **本机登录状态** option reads the CLI’s local `cookies.txt` when you select **连接并读取课程**.
 
+After connecting, use **学习通官网** or **打开学习通** to open the portal with your current account. The chapter’s open icon and **查看原题** take you directly to that chapter. These actions open tabs in a dedicated Chromium window on the local desktop. Disconnecting from the WebUI closes that window.
+
 Open **学习任务**, select courses and configure **学习设置** before starting. Use **从 CLI 导入并保存** to reuse course, provider and notification settings from the local `config.ini`. A visible Chromium window on the host opens one chapter at a time. The queue waits for native audio and video playback to end. For chapter quizzes it can fill answers from ordered providers, save drafts or submit when the matched-answer ratio reaches your selected threshold. The UI reports a save or submission after the course page acknowledges it. Reading, attendance and identity checks wait for the student. Pause, resume, skip or stop from the task panel.
 
 Local practice supports bulk input and question-bank suggestions. Account-specific settings and service credentials are stored under `saves/webui-settings/`, with owner-only file permissions on POSIX. External question banks receive the questions and options when queried.

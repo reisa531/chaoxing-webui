@@ -1,6 +1,14 @@
 import React, { lazy, Suspense, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Button, ConfigProvider, Form, Input, Segmented, Spin } from "antd";
+import {
+  App as AntApp,
+  Button,
+  ConfigProvider,
+  Form,
+  Input,
+  Segmented,
+  Spin,
+} from "antd";
 import zhCN from "antd/locale/zh_CN";
 import {
   ArrowRightOutlined,
@@ -11,7 +19,7 @@ import {
   ReadOutlined,
   PlayCircleOutlined,
 } from "@ant-design/icons";
-import { api, Problem } from "./shared";
+import { api, OfficialButton, Problem } from "./shared";
 const Library = lazy(() => import("./Library"));
 const Study = lazy(() => import("./Study"));
 const Runs = lazy(() => import("./Runs"));
@@ -261,9 +269,19 @@ function App() {
           <span className="local-dot" />
           本机工作区
         </span>
-        <a href="https://i.chaoxing.com/" target="_blank" rel="noreferrer">
-          学习通官网 ↗
-        </a>
+        {current?.connected ? (
+          <OfficialButton owner={current.owner} type="link" size="small">
+            学习通官网 ↗
+          </OfficialButton>
+        ) : current ? (
+          <a href="https://i.chaoxing.com/" target="_blank" rel="noreferrer">
+            学习通官网 ↗
+          </a>
+        ) : (
+          <Button type="link" size="small" disabled>
+            学习通官网 ↗
+          </Button>
+        )}
       </footer>
     </div>
   );
@@ -275,6 +293,8 @@ createRoot(document.getElementById("root")).render(
     theme={theme}
     button={{ autoInsertSpace: false }}
   >
-    <App />
+    <AntApp>
+      <App />
+    </AntApp>
   </ConfigProvider>,
 );

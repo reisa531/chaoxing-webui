@@ -12,7 +12,7 @@ import {
   Tag,
 } from "antd";
 import { PlayCircleOutlined, SettingOutlined } from "@ant-design/icons";
-import { api, Problem } from "./shared";
+import { api, OfficialButton, Problem } from "./shared";
 import StudySettings from "./StudySettings";
 const states = {
   running: "运行中",
@@ -282,13 +282,9 @@ export default function Study({ account, initialCourse }) {
                     <p>
                       音视频按播放器真实进度播放。需要重读的章节可以从课程目录再次打开，记录由学习通更新。
                     </p>
-                    <Button
-                      href="https://i.chaoxing.com/"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
+                    <OfficialButton owner={account.owner}>
                       打开学习通
-                    </Button>
+                    </OfficialButton>
                   </div>
                 ),
               },

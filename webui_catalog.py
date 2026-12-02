@@ -13,6 +13,18 @@ from api.cookies import use_cookies
 from api.decode import decode_course_card, decode_questions_info
 
 PORTAL = "https://mooc1.chaoxing.com"
+HOME = "https://i.chaoxing.com/"
+
+
+def chapter_url(course, chapter):
+    params = {
+        "chapterId": chapter,
+        "courseId": course["courseId"],
+        "clazzid": course["clazzId"],
+        "cpi": course["cpi"],
+        "mooc2": 1,
+    }
+    return PORTAL + "/mycourse/studentstudy?" + urlencode(params)
 
 
 class CatalogError(Exception):
@@ -53,7 +65,14 @@ class Catalog:
     def connect(self, mode, phone, password):
         if mode == "local":
             for name, value in use_cookies().items():
-                self.http.cookies.set(name, value, domain=".chaoxing.com", path="/")
+                self.http.cookies.set(
+                    name,
+                    value,
+                    domain=".chaoxing.com",
+                    path="/",
+                    secure=True,
+                    rest={"HttpOnly": None},
+                )
         elif mode == "password":
             resp = self.http.post(
                 "https://passport2.chaoxing.com/fanyalogin",
@@ -101,29 +120,26 @@ class Catalog:
         self.chapters[key] = {p["id"]: p for p in points}
         result = []
         for p in points:
-            params = {
-                "chapterId": p["id"],
-                "courseId": c["courseId"],
-                "clazzid": c["clazzId"],
-                "cpi": c["cpi"],
-                "mooc2": 1,
-            }
             result.append(
                 {
                     "id": p["id"],
                     "title": p["title"],
                     "visited": p["has_finished"],
                     "locked": p["need_unlock"],
-                    "url": PORTAL + "/mycourse/studentstudy?" + urlencode(params),
+                    "url": chapter_url(c, p["id"]),
                 }
             )
         return result
 
-    def review(self, key, chapter):
+    def course_for_open_chapter(self, key, chapter):
         c = self.course(key)
         p = self.chapters.get(key, {}).get(chapter)
         if p is None or p["need_unlock"]:
             raise CatalogError("请在目录中选择已开放的章节。", 403)
+        return c
+
+    def review(self, key, chapter):
+        c = self.course_for_open_chapter(key, chapter)
         params = {
             "clazzid": c["clazzId"],
             "courseid": c["courseId"],

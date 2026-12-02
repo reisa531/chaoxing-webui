@@ -7,19 +7,10 @@ from threading import Condition, Lock, Thread
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-try:
-    from playwright.sync_api import Error as BrowserError
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    sync_playwright = None
-
-    class BrowserError(Exception):
-        pass
-
-
 from api.base import Chaoxing
 from api.process import pending_sign_activities
 from api.run_history import RunHistory
+from webui_browser import BrowserError, browser_cookies, sync_playwright
 from webui_catalog import Catalog, CatalogError
 from webui_quiz import QUESTIONS, action, has_feedback, perform_quiz
 from webui_settings import answer_service, notify
@@ -454,23 +445,7 @@ def run(task, client, keys, config):
                 browser = pw.chromium.launch(headless=False)
                 try:
                     ctx = browser.new_context()
-                    ctx.add_cookies(
-                        [
-                            {
-                                "name": c.name,
-                                "value": c.value,
-                                "domain": c.domain,
-                                "path": c.path or "/",
-                                "secure": c.secure,
-                            }
-                            for c in client.http.cookies
-                            if c.domain
-                            and (
-                                c.domain == "chaoxing.com"
-                                or c.domain.endswith(".chaoxing.com")
-                            )
-                        ]
-                    )
+                    ctx.add_cookies(browser_cookies(client.http.cookies))
                     page = ctx.new_page()
                     page.set_default_timeout(5000)
                     for key, points in directories:

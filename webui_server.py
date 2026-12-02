@@ -3,7 +3,7 @@
 import argparse
 import secrets
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Timer
 from time import monotonic
 
 import requests
@@ -12,11 +12,13 @@ from flask import Flask, jsonify, request, send_from_directory, session
 import webui_settings as profiles
 from api.config import GlobalConst
 from api.run_history import recent_runs
-from webui_catalog import Catalog, CatalogError
+from webui_browser import OfficialBrowser, browser_cookies
+from webui_catalog import HOME, Catalog, CatalogError, chapter_url
 from webui_quiz import choice_indexes
 from webui_study import StudyManager
 
 ROOT = Path(__file__).resolve().parent
+SESSION_TTL = 8 * 3600
 
 
 def create_app(
@@ -40,17 +42,34 @@ def create_app(
     def expire(key, keep_owner=None):
         item = clients.pop(key, None)
         if item:
+            item["browser"].close()
+            if item["timer"]:
+                item["timer"].cancel()
             owner = item["catalog"].owner
             if owner != keep_owner and not any(
                 other["catalog"].owner == owner for other in clients.values()
             ):
                 study.stop_session(owner)
 
+    def schedule_expiry(key, item, delay):
+        def check():
+            with registry:
+                if clients.get(key) is item:
+                    remaining = SESSION_TTL - (monotonic() - item["used"])
+                    if remaining > 0:
+                        schedule_expiry(key, item, remaining)
+                    else:
+                        expire(key)
+
+        item["timer"] = Timer(delay, check)
+        item["timer"].daemon = True
+        item["timer"].start()
+
     def active():
         with registry:
             key = session.get("client")
             item = clients.get(key)
-            if item and monotonic() - item["used"] <= 8 * 3600:
+            if item and monotonic() - item["used"] <= SESSION_TTL:
                 item["used"] = monotonic()
                 return item
             expire(key)
@@ -122,12 +141,18 @@ def create_app(
             raise
         with registry:
             for key in [
-                k for k, v in clients.items() if monotonic() - v["used"] > 8 * 3600
+                k for k, v in clients.items() if monotonic() - v["used"] > SESSION_TTL
             ]:
                 expire(key, keep_owner=client.owner)
             expire(session.get("client"), keep_owner=client.owner)
             key = secrets.token_urlsafe(24)
-            clients[key] = {"catalog": client, "lock": Lock(), "used": monotonic()}
+            clients[key] = {
+                "catalog": client,
+                "lock": Lock(),
+                "used": monotonic(),
+                "browser": OfficialBrowser(),
+                "timer": None,
+            }
             session["client"] = key
         return payload(client)
 
@@ -135,7 +160,12 @@ def create_app(
     def logout():
         with registry:
             item = clients.pop(session.pop("client", None), None)
+            if item and item["timer"]:
+                item["timer"].cancel()
         if item:
+            closed = item["browser"].close()
+            if closed:
+                closed.result()
             with item["lock"]:
                 study.stop_session(item["catalog"].owner)
                 item["catalog"].http.close()
@@ -178,6 +208,32 @@ def create_app(
         if not item:
             raise CatalogError("请先连接学习通账号。", 401)
         return item
+
+    @app.post("/api/official", defaults={"key": None, "chapter": None})
+    @app.post("/api/courses/<key>/chapters/<chapter>/official")
+    def open_official(key, chapter):
+        item = connected()
+        fields = request.get_json(silent=True)
+        client = item["catalog"]
+        if not isinstance(fields, dict) or fields.get("owner") != client.owner:
+            raise CatalogError("工作区账号已更换，请刷新页面后再打开。", 409)
+        with item["lock"]:
+            url = (
+                HOME
+                if key is None
+                else chapter_url(client.course_for_open_chapter(key, chapter), chapter)
+            )
+            cookies = browser_cookies(client.http.cookies)
+        if not any(c["name"] in ("_uid", "UID") and c["value"] for c in cookies):
+            raise CatalogError("学习通登录已过期，请断开账号后重新连接。", 401)
+        with registry:
+            login = session["client"]
+            if clients.get(login) is not item:
+                raise CatalogError("登录状态已更换，请刷新工作区。", 401)
+            if item["timer"] is None:
+                schedule_expiry(login, item, SESSION_TTL)
+        item["browser"].open(url, cookies)
+        return {"opened": True}
 
     @app.post("/api/courses/<key>/chapters/<chapter>/suggestions")
     def suggestions(key, chapter):

@@ -24,7 +24,7 @@ import {
   StarFilled,
   StarOutlined,
 } from "@ant-design/icons";
-import { api, Problem, useLoad, useSaved } from "./shared";
+import { api, OfficialButton, Problem, useLoad, useSaved } from "./shared";
 
 const types = {
   single: "单选题",
@@ -134,9 +134,14 @@ function Review({ course, chapter, owner, close }) {
     >
       <div className="review-head">
         <strong>{chapter.title}</strong>
-        <a href={chapter.url} target="_blank" rel="noreferrer">
+        <OfficialButton
+          type="link"
+          owner={owner}
+          course={course.key}
+          chapter={chapter.id}
+        >
           查看原题 ↗
-        </a>
+        </OfficialButton>
       </div>
       <p className="muted">练习答案仅保存在这个浏览器。</p>
       {!!result.data?.questions.length && (
@@ -315,15 +320,14 @@ function Contents({
                 <Button size="small" onClick={() => setChapter(p)}>
                   复习测验
                 </Button>
-                <Button
+                <OfficialButton
                   size="small"
                   type="text"
-                  title="在学习通打开"
                   aria-label={"在学习通打开 " + p.title}
                   icon={<ExportOutlined />}
-                  href={p.url}
-                  target="_blank"
-                  rel="noreferrer"
+                  owner={owner}
+                  course={course.key}
+                  chapter={p.id}
                 />
               </div>
             )}

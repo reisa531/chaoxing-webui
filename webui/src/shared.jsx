@@ -1,5 +1,36 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Alert } from "antd";
+import { Alert, App as AntApp, Button } from "antd";
+
+export function OfficialButton({ owner, course, chapter, children, ...props }) {
+  const { message } = AntApp.useApp();
+  const [opening, setOpening] = useState(false);
+  async function open() {
+    setOpening(true);
+    const path =
+      chapter == null
+        ? "official"
+        : `courses/${encodeURIComponent(course)}/chapters/${encodeURIComponent(chapter)}/official`;
+    try {
+      await api(path, { owner });
+      message.success("已在本机学习通窗口打开");
+    } catch (error) {
+      message.error(error.message);
+    } finally {
+      setOpening(false);
+    }
+  }
+  return (
+    <Button
+      title="使用当前账号在本机浏览器中打开"
+      {...props}
+      onClick={open}
+      loading={opening}
+      aria-busy={opening}
+    >
+      {children}
+    </Button>
+  );
+}
 
 export async function api(path, data, signal) {
   const response = await fetch("/api/" + path, {
