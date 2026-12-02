@@ -38,7 +38,7 @@ In **学习设置 → 课程**, **同时学习的章节数** sets the number of 
 
 Enable **学习通确认完成后再进入本课下一章** alongside automatic submission in the course's **题库设置** to run that course in order. Other selected courses can still run concurrently. A submission receipt lets the queue advance after the chapter's other work finishes. An interruption holds the current chapter and the queue rechecks its official completion status every 30 seconds. Select **起始章节** to start a single-course queue at a specific chapter.
 
-Opening settings verifies the cached question bank, checks saved provider fields and discovers installed Ollama models. Select a local model to fill the compatible API settings, then save. The model list button reads available model names from a saved compatible API or SiliconFlow endpoint.
+In account or course quiz settings, choose an OpenAI-compatible provider or SiliconFlow under **题库顺序**. Enter the API address and key, then click **获取模型列表**. The list uses the current form values. Search for a model or type its ID, then click **保存设置**. You can reuse a saved key for the same connection. Opening settings also checks the cached question bank and saved provider fields.
 
 Local practice supports bulk input and question-bank suggestions for ordinary questions. For protected quizzes, **复习测验** renders the course-provided font locally. Practice responses stay in the browser. Select **在学习通作答** to complete the official quiz. A queue waiting for confirmation offers the same practice and official-page actions. Account-specific settings and service credentials are stored under `saves/webui-settings/`, with owner-only file permissions on POSIX. External providers receive ordinary questions and options when queried. Protected quiz text is excluded from suggestions.
 

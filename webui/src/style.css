@@ -766,3 +766,17 @@ h3 {
 .study-foot {
   flex-wrap: wrap;
 }
+
+.model-picker {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.model-picker .ant-select {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+.model-result:not(:empty) {
+  margin-top: 4px;
+  color: var(--muted);
+}

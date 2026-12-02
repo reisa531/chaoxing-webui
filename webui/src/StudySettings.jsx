@@ -1,6 +1,7 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
+  AutoComplete,
   Button,
   Drawer,
   Form,
@@ -126,6 +127,110 @@ const choices = {
 const asOptions = (obj) =>
   Object.entries(obj).map(([value, label]) => ({ value, label }));
 
+const modelInputs = {
+  AI: ["endpoint", "key", "http_proxy"],
+  SiliconFlow: ["siliconflow_endpoint", "siliconflow_key"],
+};
+
+function ModelField({
+  provider,
+  path,
+  draft,
+  revision,
+  value,
+  onChange,
+  ...inputProps
+}) {
+  const input = useRef(null);
+  const request = useRef(null);
+  const [models, setModels] = useState(null);
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [address, key, proxy] = modelInputs[provider].map(
+    (name) => draft?.[name],
+  );
+  useEffect(() => {
+    setModels(null);
+    setOpen(false);
+    setError("");
+    setSearch("");
+    setLoading(false);
+    return () => request.current?.abort();
+  }, [path, provider, address, key, proxy, revision]);
+
+  async function fetchModels() {
+    request.current?.abort();
+    const ctl = new AbortController();
+    request.current = ctl;
+    setLoading(true);
+    setError("");
+    try {
+      const connection = Object.fromEntries(
+        modelInputs[provider]
+          .filter((name) => draft?.[name] !== undefined)
+          .map((name) => [name, draft[name]]),
+      );
+      const data = await api(
+        path + "?models=" + provider,
+        connection,
+        ctl.signal,
+      );
+      if (ctl.signal.aborted) return;
+      setModels(data.models);
+      setSearch("");
+      input.current?.focus();
+      setOpen(data.models.length > 0);
+    } catch (e) {
+      if (!ctl.signal.aborted) {
+        setModels(null);
+        setError(e.message);
+      }
+    } finally {
+      if (!ctl.signal.aborted) setLoading(false);
+    }
+  }
+  const options = (models || [])
+    .filter((id) => id.toLowerCase().includes(search.toLowerCase()))
+    .map((value) => ({ value }));
+  return (
+    <>
+      <div className="model-picker">
+        <AutoComplete
+          {...inputProps}
+          ref={input}
+          value={value}
+          options={options}
+          open={open}
+          placeholder="选择模型或输入模型 ID"
+          onChange={onChange}
+          onSearch={setSearch}
+          onSelect={() => setSearch("")}
+          onOpenChange={(next) => {
+            setOpen(next);
+            if (!next) setSearch("");
+          }}
+        />
+        <Button
+          onClick={fetchModels}
+          loading={loading}
+          aria-label={banks[provider] + "获取模型列表"}
+        >
+          获取模型列表
+        </Button>
+      </div>
+      <div role="status" className="model-result">
+        {error ||
+          (models &&
+            (models.length
+              ? "已获取 " + models.length + " 个模型"
+              : "服务返回了空列表，可手动输入模型 ID。"))}
+      </div>
+    </>
+  );
+}
+
 export default function StudySettings({ profile, close, saved, course }) {
   const [cfg, set] = useState(profile.settings);
   const [changes, change] = useState({});
@@ -139,39 +244,6 @@ export default function StudySettings({ profile, close, saved, course }) {
     (signal) => api(discoveryPath, undefined, signal),
     [discoveryPath, revision],
   );
-  const [models, setModels] = useState({});
-  const [testing, setTesting] = useState(null);
-  async function fetchModels(provider) {
-    setTesting(provider);
-    setError(null);
-    try {
-      const data = await api(discoveryPath + "?models=" + provider);
-      setModels((prev) => ({ ...prev, [provider]: data.models }));
-    } catch (e) {
-      setError(e);
-    } finally {
-      setTesting(null);
-    }
-  }
-  function useLocalModel(name) {
-    update(
-      "tiku",
-      "provider",
-      [
-        ...new Set([
-          ...cfg.tiku.provider
-            .split(",")
-            .filter((p) => p && p !== "TikuManual"),
-          "AI",
-          ...cfg.tiku.provider.split(",").filter((p) => p === "TikuManual"),
-        ]),
-      ].join(","),
-    );
-    update("tiku", "endpoint", discovery.data.ollama.endpoint);
-    update("tiku", "key", "ollama");
-    update("tiku", "http_proxy", "");
-    update("tiku", "model", name);
-  }
   function update(section, key, v) {
     const value = String(v);
     set((prev) => ({ ...prev, [section]: { ...prev[section], [key]: value } }));
@@ -259,6 +331,18 @@ export default function StudySettings({ profile, close, saved, course }) {
           onChange={put}
         />
       );
+    else if (key === "model" || key === "siliconflow_model")
+      control = (
+        <ModelField
+          {...props}
+          provider={key === "model" ? "AI" : "SiliconFlow"}
+          path={discoveryPath}
+          draft={changes.tiku}
+          revision={revision}
+          value={v}
+          onChange={put}
+        />
+      );
     else if (secrets.has(key))
       control = (
         <Space.Compact block>
@@ -313,10 +397,10 @@ export default function StudySettings({ profile, close, saved, course }) {
         "go_retry_backoff",
       ],
     ],
-    ["AI", ["endpoint", "model", "key", "http_proxy"]],
+    ["AI", ["endpoint", "key", "http_proxy", "model"]],
     [
       "SiliconFlow",
-      ["siliconflow_endpoint", "siliconflow_model", "siliconflow_key"],
+      ["siliconflow_endpoint", "siliconflow_key", "siliconflow_model"],
     ],
     ["AI SiliconFlow", ["min_interval_seconds", "check_llm_connection"]],
     ["TikuManual", ["manual_mode_default", "manual_mode_separator"]],
@@ -467,61 +551,8 @@ export default function StudySettings({ profile, close, saved, course }) {
                                   }[info.status]}
                             </p>
                           ))}
-                        <Form.Item label="本机 Ollama">
-                          {discovery.data.ollama.models.length ? (
-                            <Select
-                              aria-label="使用本机 Ollama 模型"
-                              placeholder="选择模型并填入兼容 API 配置"
-                              value={undefined}
-                              options={discovery.data.ollama.models.map(
-                                (value) => ({ value, label: value }),
-                              )}
-                              onChange={useLocalModel}
-                            />
-                          ) : discovery.data.ollama.status === "connected" ? (
-                            "服务可连接，尚未安装模型"
-                          ) : (
-                            "未检测到本机服务"
-                          )}
-                        </Form.Item>
                       </>
                     )}
-                    {pick
-                      .filter((p) => p === "AI" || p === "SiliconFlow")
-                      .map((p) => (
-                        <div key={p}>
-                          <Button
-                            size="small"
-                            loading={testing === p}
-                            disabled={!!testing || !!changes.tiku}
-                            onClick={() => fetchModels(p)}
-                          >
-                            检测已保存的{banks[p]}模型列表
-                          </Button>
-                          {models[p] &&
-                            (models[p].length ? (
-                              <Select
-                                showSearch
-                                aria-label={banks[p] + "可用模型"}
-                                placeholder="选择可用模型"
-                                value={undefined}
-                                options={models[p].map((value) => ({
-                                  value,
-                                  label: value,
-                                }))}
-                                onChange={(value) =>
-                                  update(
-                                    "tiku",
-                                    p === "AI" ? "model" : "siliconflow_model",
-                                    value,
-                                  )
-                                }
-                              />
-                            ) : (
-                              <small>服务返回了空模型列表</small>
-                            ))}
-                        </div>
-                      ))}
                   </div>
                   {providerFields
                     .filter(([list]) =>

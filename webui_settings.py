@@ -13,6 +13,7 @@ from api.answer import PROVIDER_REGISTRY, Tiku
 from api.notification import NotificationFactory
 from webui_catalog import CatalogError
 from webui_github_bank import GitHubWeBan, OptionAwareChain
+from webui_providers import MODEL_CONNECTIONS, connection_changed, model_base
 
 PROFILES = Path("saves/webui-settings")
 TEMPLATE = Path(__file__).with_name("config_template.ini")
@@ -95,7 +96,13 @@ def load(owner, folder=PROFILES, course=None):
         for section, fields in json.loads(path.read_text(encoding="utf8")).items():
             value[section].update(fields)
     if course is not None:
-        value["tiku"].update(overrides(owner, course, folder))
+        local = overrides(owner, course, folder)
+        fields = value["tiku"]
+        for provider, connection in MODEL_CONNECTIONS.items():
+            secret = connection[1]
+            if secret not in local and connection_changed(fields, local, provider):
+                fields[secret] = ""
+        fields.update(local)
     return value
 
 
@@ -124,6 +131,7 @@ def save(owner, patch, folder=PROFILES, course=None):
             path = folder / (owner + ".json")
         if not isinstance(patch, dict):
             raise CatalogError("设置格式错误。", 400)
+        original = dict(cfg["tiku"])
         for section, fields in patch.items():
             if section not in cfg or not isinstance(fields, dict):
                 raise CatalogError("未知设置分组。", 400)
@@ -135,15 +143,26 @@ def save(owner, patch, folder=PROFILES, course=None):
                 ):
                     raise CatalogError("设置字段无效。", 400)
                 cfg[section][key] = value.strip()
+        edits = {k: cfg["tiku"][k] for k in patch.get("tiku", {})}
+        for provider, connection in MODEL_CONNECTIONS.items():
+            secret = connection[1]
+            if (
+                secret not in edits
+                and original[secret]
+                and connection_changed(original, edits, provider)
+            ):
+                raise CatalogError(
+                    "地址或代理已更换，请填写新连接的 API Key，或清除旧密钥。", 400
+                )
         validate(cfg)
-        data = (
-            cfg
-            if course is None
-            else {
-                **overrides(owner, course, folder),
-                **{k: cfg["tiku"][k] for k in patch.get("tiku", {})},
-            }
-        )
+        data = cfg
+        if course is not None:
+            data = {**overrides(owner, course, folder), **edits}
+            # A course-specific key stays with the destination it was entered for.
+            for address, secret, *proxy in MODEL_CONNECTIONS.values():
+                if edits.get(secret):
+                    for name in (address, *proxy):
+                        data[name] = cfg["tiku"][name]
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf8", dir=path.parent, delete=False
@@ -204,6 +223,12 @@ def answer_service(fields):
     if not providers:
         return None
     conf["provider"] = ",".join(providers)
+    if "AI" in providers:
+        conf["endpoint"] = model_base(conf["endpoint"])
+    if "SiliconFlow" in providers and conf["siliconflow_endpoint"]:
+        conf["siliconflow_endpoint"] = (
+            model_base(conf["siliconflow_endpoint"]) + "/chat/completions"
+        )
     if "GitHubWeBan" in providers:
         chain = [
             GitHubWeBan(conf)

@@ -77,6 +77,128 @@ class TaskAPITest(unittest.TestCase):
                 next(self.folder.glob("*.json")).stat().st_mode & 0o777, 0o600
             )
 
+    def test_model_picker_uses_unsaved_connection_then_persists_selection(self):
+        account = "study/settings"
+        course = "courses/12-21"
+        saved = {
+            "endpoint": "https://first.example/v1",
+            "key": "account-secret",
+            "model": "first",
+        }
+        self.post(account, {"tiku": saved})
+        with patch("webui_providers.requests.Session") as factory:
+            get = factory.return_value.__enter__.return_value.get
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {
+                "data": [{"id": "beta"}, {"id": "alpha"}, {"id": "beta"}]
+            }
+            route = course + "/providers?models=AI"
+            self.assertEqual(self.post(route, {}).json["models"], ["alpha", "beta"])
+            self.assertEqual(
+                get.call_args.kwargs["headers"]["Authorization"],
+                "Bearer account-secret",
+            )
+            get.reset_mock()
+            new = "https://second.example/v1/chat/completions"
+            for draft in (
+                {"endpoint": new},
+                {"http_proxy": "http://proxy.example"},
+                {"key": ""},
+                {"unrelated": "x"},
+            ):
+                self.assertEqual(self.post(route, draft).status_code, 400)
+            get.assert_not_called()
+            draft = {"endpoint": new, "key": "course-secret"}
+            response = self.post(route, draft)
+            self.assertEqual(response.json, {"models": ["alpha", "beta"]})
+            self.assertEqual(get.call_args.args[0], "https://second.example/v1/models")
+            self.assertEqual(
+                get.call_args.kwargs["headers"]["Authorization"], "Bearer course-secret"
+            )
+
+            def read(path):
+                return self.client.get("/api/" + path, headers=HEADERS).json
+
+            before = read(course + "/quiz-settings")
+            self.assertFalse(before["overridden"])
+            self.assertEqual(before["settings"]["tiku"]["model"], "first")
+            self.assertEqual(
+                self.post(
+                    course + "/quiz-settings", {"tiku": {**draft, "model": "beta"}}
+                ).status_code,
+                200,
+            )
+            self.assertEqual(
+                read(course + "/quiz-settings")["settings"]["tiku"]["model"], "beta"
+            )
+            self.assertEqual(read(account)["settings"]["tiku"]["model"], "first")
+            res = self.post(
+                "study/providers?models=SiliconFlow", {"siliconflow_key": "sf-secret"}
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(
+                get.call_args.args[0], "https://api.siliconflow.cn/v1/models"
+            )
+            self.assertEqual(
+                get.call_args.kwargs["headers"]["Authorization"], "Bearer sf-secret"
+            )
+            self.assertEqual(
+                self.post("courses/other/providers?models=AI", draft).status_code, 404
+            )
+
+    def test_course_credentials_follow_their_connection(self):
+        from webui_settings import load, save
+
+        save(
+            "test",
+            {"tiku": {"endpoint": "https://a.example", "key": "account-a"}},
+            self.folder,
+        )
+        save(
+            "test", {"tiku": {"key": "course-a", "model": "picked"}}, self.folder, "one"
+        )
+        save("test", {"tiku": {"endpoint": "https://a.example"}}, self.folder, "two")
+        save(
+            "test",
+            {"tiku": {"endpoint": "https://b.example", "key": "account-b"}},
+            self.folder,
+        )
+        first = load("test", self.folder, "one")["tiku"]
+        second = load("test", self.folder, "two")["tiku"]
+        self.assertEqual(
+            (first["endpoint"], first["key"]), ("https://a.example", "course-a")
+        )
+        self.assertEqual((second["endpoint"], second["key"]), ("https://a.example", ""))
+
+    def test_chosen_model_and_endpoint_reach_provider(self):
+        from webui_settings import answer_service, defaults
+
+        for provider, endpoint, model, key, dest in (
+            ("AI", "endpoint", "model", "key", "https://models.example/v1"),
+            (
+                "SiliconFlow",
+                "siliconflow_endpoint",
+                "siliconflow_model",
+                "siliconflow_key",
+                "https://models.example/v1/chat/completions",
+            ),
+        ):
+            fields = {
+                **defaults()["tiku"],
+                "provider": provider,
+                endpoint: "https://models.example/v1/models",
+                model: "chosen/id",
+                key: "fixture-key",
+            }
+            with patch("webui_settings.Tiku.get_tiku_from_config") as make:
+                make.return_value.DISABLE = False
+                answer_service(fields)
+                actual = make.call_args.args[0]
+                self.assertEqual(
+                    (actual[endpoint], actual[model], actual[key]),
+                    (dest, "chosen/id", "fixture-key"),
+                )
+
     def test_import_only_selected_cli_fields(self):
         source = self.folder / "input.ini"
         source.write_text(

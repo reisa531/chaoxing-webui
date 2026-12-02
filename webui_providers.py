@@ -8,7 +8,10 @@ import requests
 from webui_catalog import CatalogError
 from webui_github_bank import DATA_FILE, DIGEST
 
-OLLAMA = "http://127.0.0.1:11434"
+MODEL_CONNECTIONS = {
+    "AI": ("endpoint", "key", "http_proxy"),
+    "SiliconFlow": ("siliconflow_endpoint", "siliconflow_key"),
+}
 REQUIRED = {
     "TikuYanxi": ("tokens",),
     "TikuLike": ("tokens",),
@@ -34,44 +37,65 @@ def discover(fields):
         status = "download"
     sources["GitHubWeBan"] = {"status": status}
     sources["TikuManual"] = {"status": "manual"}
-    try:
-        with requests.Session() as http:
-            http.trust_env = False
-            response = http.get(
-                OLLAMA + "/api/tags", timeout=(1, 2), allow_redirects=False
-            )
-            response.raise_for_status()
-            models = response.json()["models"]
-            if not isinstance(models, list):
-                raise ValueError
-            local = sorted(
-                {
-                    m["name"]
-                    for m in models
-                    if isinstance(m, dict)
-                    and isinstance(m.get("name"), str)
-                    and m["name"]
-                }
-            )
-        ollama = {"status": "connected", "models": local, "endpoint": OLLAMA + "/v1"}
-    except (requests.RequestException, ValueError, TypeError, KeyError):
-        ollama = {"status": "unavailable", "models": []}
-    return {"sources": sources, "ollama": ollama}
+    return {"sources": sources}
 
 
-def model_catalog(fields, provider):
-    if provider == "AI":
-        endpoint, key = fields["endpoint"], fields["key"]
-    elif provider == "SiliconFlow":
-        endpoint, key = fields["siliconflow_endpoint"], fields["siliconflow_key"]
-    else:
+def model_base(endpoint):
+    return (
+        endpoint.strip()
+        .rstrip("/")
+        .removesuffix("/chat/completions")
+        .removesuffix("/models")
+    )
+
+
+def connection_changed(saved, changes, provider):
+    address, _, *proxy = MODEL_CONNECTIONS[provider]
+    return (
+        address in changes
+        and model_base(changes[address]) != model_base(saved[address])
+    ) or any(name in changes and changes[name] != saved[name] for name in proxy)
+
+
+def model_catalog(fields, provider, draft=None):
+    if provider not in MODEL_CONNECTIONS:
         raise CatalogError("请选择支持模型列表的 Provider。", 400)
+    address, secret, *_ = MODEL_CONNECTIONS[provider]
+    if draft is not None:
+        if not isinstance(draft, dict) or any(
+            k not in MODEL_CONNECTIONS[provider]
+            or not isinstance(v, str)
+            or len(v) > 4096
+            for k, v in draft.items()
+        ):
+            raise CatalogError("模型连接设置无效。", 400)
+        draft = {k: v.strip() for k, v in draft.items()}
+        if (
+            secret not in draft
+            and fields[secret]
+            and connection_changed(fields, draft, provider)
+        ):
+            raise CatalogError("地址或代理已更换，请填写用于此连接的 API Key。", 400)
+        fields = {**fields, **draft}
+    endpoint, key = fields[address], fields[secret]
     if not endpoint or not key:
-        raise CatalogError("请先保存此 Provider 的地址和密钥。", 400)
-    base = urlsplit(endpoint)
-    if base.query or base.fragment or base.username or base.password:
-        raise CatalogError("模型服务地址需要使用 API 基础路径。", 400)
-    url = endpoint.rstrip("/").removesuffix("/chat/completions") + "/models"
+        raise CatalogError("请填写此 Provider 的 API 地址和 API Key。", 400)
+    try:
+        base = urlsplit(endpoint)
+        if (
+            base.scheme not in ("http", "https")
+            or not base.hostname
+            or base.query
+            or base.fragment
+            or base.username
+            or base.password
+        ):
+            raise ValueError
+    except ValueError as exc:
+        raise CatalogError(
+            "模型服务地址需要使用完整的 HTTP 或 HTTPS API 基础路径。", 400
+        ) from exc
+    url = model_base(endpoint) + "/models"
     try:
         with requests.Session() as http:
             if provider == "AI" and fields.get("http_proxy"):
@@ -97,4 +121,4 @@ def model_catalog(fields, provider):
                 }
             )
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-        raise CatalogError("无法读取模型列表，请核对已保存的服务地址和凭据。") from exc
+        raise CatalogError("无法读取模型列表，请核对 API 地址和密钥。") from exc

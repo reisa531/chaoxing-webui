@@ -4,8 +4,6 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import requests
-
 from webui_catalog import Catalog, CatalogError
 from webui_providers import discover, model_catalog
 from webui_settings import defaults
@@ -130,16 +128,12 @@ class DiscoveryTest(unittest.TestCase):
             patch("webui_providers.DATA_FILE", Path(folder) / "missing"),
             patch("webui_providers.requests.Session") as factory,
         ):
-            get = factory.return_value.__enter__.return_value.get
-            get.return_value.json.return_value = {"models": [{"name": "example:8b"}]}
             result = discover(cfg)
-            self.assertEqual(get.call_args.args[0], "http://127.0.0.1:11434/api/tags")
-            self.assertEqual(result["ollama"]["models"], ["example:8b"])
+            factory.assert_not_called()
+            self.assertEqual(set(result), {"sources"})
             self.assertEqual(result["sources"]["GitHubWeBan"]["status"], "download")
             self.assertEqual(result["sources"]["TikuLike"]["status"], "configured")
             self.assertNotIn("fixture-private", str(result))
-            get.side_effect = requests.ConnectionError()
-            self.assertEqual(discover(cfg)["ollama"]["status"], "unavailable")
 
     def test_saved_endpoint_catalogue_and_redirect(self):
         cfg = {

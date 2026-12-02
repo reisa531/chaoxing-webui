@@ -333,14 +333,19 @@ def create_app(
         )
         return result
 
-    @app.get("/api/study/providers", defaults={"key": None})
-    @app.get("/api/courses/<key>/providers")
+    @app.route("/api/study/providers", methods=["GET", "POST"], defaults={"key": None})
+    @app.route("/api/courses/<key>/providers", methods=["GET", "POST"])
     def provider_status(key):
         client = connected()["catalog"]
         if key is not None:
             client.course(key)
         fields = profiles.load(client.owner, profile_folder, key)["tiku"]
         provider = request.args.get("models")
+        if request.method == "POST":
+            draft = request.get_json(silent=True)
+            if not isinstance(draft, dict):
+                raise CatalogError("模型连接设置无效。", 400)
+            return {"models": model_catalog(fields, provider, draft)}
         if provider is not None:
             return {"models": model_catalog(fields, provider)}
         return discover(fields)
