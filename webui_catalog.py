@@ -13,6 +13,7 @@ from api.cipher import AESCipher
 from api.config import GlobalConst
 from api.cookies import use_cookies
 from api.decode import decode_course_card, decode_questions_info
+from api.font_decoder import FontDecoder
 from api.process import pending_sign_activities
 from webui_quiz import TYPES
 
@@ -254,6 +255,7 @@ class Catalog:
         c = self.course_for_open_chapter(key, chapter)
         questions = []
         fonts = {}
+        tables = {}
         seen = set()
         unavailable = 0
         for jobs, info in self.cards(c, chapter, include_passed_work=True):
@@ -274,9 +276,12 @@ class Catalog:
                     if not font:
                         unavailable += 1
                         continue
-                    font_id, encoded = font
-                    fonts[font_id] = encoded
-                    items = visible_questions(soup)
+                    font_id, encoded, data = font
+                    if font_id not in tables:
+                        tables[font_id] = FontDecoder.reading_table(data)
+                    items = visible_questions(soup, tables[font_id])
+                    if any("readable" not in item for item in items):
+                        fonts[font_id] = encoded
                 else:
                     items = review_questions(page.text)
                 if not items:
@@ -286,6 +291,7 @@ class Catalog:
                         {
                             "id": f"{job_id}-{item['id'] or idx}",
                             **({"font": font_id} if font_id else {}),
+                            **({"readable": item["readable"]} if "readable" in item else {}),
                             "type": item["type"],
                             "title": practice_text(item["title"]),
                             "options": [
@@ -324,13 +330,29 @@ def display_font(css):
         return None
     if data[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"wOFF", b"wOF2"):
         return None
-    return sha256(data).hexdigest(), encoded
+    return sha256(data).hexdigest(), encoded, data
 
 
-def visible_questions(soup):
+def readable_field(element, table, marked):
+    pieces = []
+    for node in element.strings:
+        value = node.strip()
+        if not value:
+            continue
+        if not marked or node.find_parent(class_="font-cxsecret") is not None:
+            chars = [table.get(ord(char), char) for char in value]
+            if None in chars:
+                return None
+            value = "".join(chars)
+        pieces.append(value)
+    return " ".join(pieces)
+
+
+def visible_questions(soup, table=None):
     for image in soup.select(".singleQuesId img"):
         image.replace_with("〔图片见原题〕")
     questions = []
+    marked = table and soup.select_one(".font-cxsecret") is not None
     for node in soup.select(".singleQuesId"):
         heading = node.select_one(".Zy_TItle, .newZy_TItle")
         if not heading:
@@ -338,16 +360,22 @@ def visible_questions(soup):
         if heading.name == "span" and heading.parent is not None:
             heading = heading.parent
         kind = node.select_one(".TiMu")
-        questions.append(
-            {
-                "id": node.get("data", ""),
-                "type": TYPES.get(kind.get("data"), "unknown") if kind else "unknown",
-                "title": heading.get_text(" ", strip=True),
-                "options": "\n".join(
-                    li.get_text(" ", strip=True) for li in node.select("ul li")
-                ),
-            }
-        )
+        options = node.select("ul li")
+        item = {
+            "id": node.get("data", ""),
+            "type": TYPES.get(kind.get("data"), "unknown") if kind else "unknown",
+            "title": heading.get_text(" ", strip=True),
+            "options": "\n".join(li.get_text(" ", strip=True) for li in options),
+        }
+        if table:
+            title = readable_field(heading, table, marked)
+            choices = [readable_field(li, table, marked) for li in options]
+            if title is not None and None not in choices:
+                item["readable"] = {
+                    "title": title,
+                    "options": "\n".join(choices).splitlines(),
+                }
+        questions.append(item)
     return questions
 
 

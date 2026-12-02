@@ -150,7 +150,9 @@ export function Review({
             : val.split("|");
         const chosen = selections.map(
           (s) =>
-            options.find((v) => v === s.trim()) ??
+            options.find(
+              (v, i) => v === s.trim() || q.readable?.options[i] === s.trim(),
+            ) ??
             (/^[a-z]$/i.test(s.trim())
               ? options[s.trim().toUpperCase().charCodeAt(0) - 65]
               : undefined),
@@ -250,7 +252,7 @@ export function Review({
       {result.data?.questions.map((q, i) => {
         const key = draftKey(q);
         const set = (value) => save({ ...answers, [key]: value });
-        if (q.font && fontState[q.font] !== "loaded")
+        if (q.font && !q.readable && fontState[q.font] !== "loaded")
           return (
             <p key={q.id}>
               {fontState[q.font] === "error"
@@ -258,7 +260,7 @@ export function Review({
                 : "正在加载原题字体…"}
             </p>
           );
-        const font = q.font
+        const font = q.font && !q.readable
           ? { fontFamily: "cxreview-" + q.font + ", sans-serif" }
           : undefined;
         const options = q.options.length
@@ -266,37 +268,27 @@ export function Review({
           : q.type === "judgement"
             ? ["正确", "错误"]
             : [];
+        const choices = options.map((value, index) => ({
+          value,
+          label: <span style={font}>{q.readable?.options[index] ?? value}</span>,
+        }));
         return (
           <fieldset className="question" key={q.id}>
             <legend>
-              {i + 1}. <span style={font}>{q.title}</span>
+              {i + 1}. <span style={font}>{q.readable?.title ?? q.title}</span>
             </legend>
             <Tag>{types[q.type] || "练习题"}</Tag>
             {options.length && q.type === "multiple" ? (
               <Checkbox.Group
                 value={answers[key] || []}
                 onChange={set}
-                options={
-                  font
-                    ? options.map((value) => ({
-                        value,
-                        label: <span style={font}>{value}</span>,
-                      }))
-                    : options
-                }
+                options={choices}
               />
             ) : options.length && ["single", "judgement"].includes(q.type) ? (
               <Radio.Group
                 value={answers[key]}
                 onChange={(e) => set(e.target.value)}
-                options={
-                  font
-                    ? options.map((value) => ({
-                        value,
-                        label: <span style={font}>{value}</span>,
-                      }))
-                    : options
-                }
+                options={choices}
               />
             ) : (
               <Input.TextArea

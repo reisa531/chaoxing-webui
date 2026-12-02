@@ -368,6 +368,7 @@ class NativeBrowserTest(unittest.TestCase):
             self.page.set_content(markup)
             with self.assertRaisesRegex(NeedsAttention, reason):
                 perform_quiz(self.page.main_frame, task, bank, fields)
+            self.assertEqual(task.needs_answer, reason == "保护字体")
         bank.query_all.assert_not_called()
 
     def test_external_submission_visible_after_refreshing_only_the_quiz_viewer(self):

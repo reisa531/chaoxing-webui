@@ -1,7 +1,9 @@
 import re
+from io import BytesIO
 from typing import Dict, Optional
 
 from bs4 import BeautifulSoup
+from fontTools.ttLib import TTFont
 
 import api.cxsecret_font as cxfont
 from api.exceptions import FontDecodeError
@@ -17,6 +19,24 @@ class FontDecoder:
     # 正则表达式常量
     FONT_BASE64_PATTERN = r"base64,([\w\W]+?)\'"
     FONT_DATA_URL_PREFIX = "data:application/font-ttf;charset=utf-8;base64,"
+
+    @staticmethod
+    def reading_table(data: bytes) -> dict[int, str | None]:
+        """Map embedded characters for display. None means the original font is needed."""
+        try:
+            with TTFont(BytesIO(data)) as font:
+                glyphs = font["glyf"]
+                result = {}
+                for code, name in (font.getBestCmap() or {}).items():
+                    original = cxfont.fonthash_dao.find_char(cxfont.hash_glyph(glyphs[name]))
+                    result[code] = (
+                        chr(int(original[3:], 16)).translate(cxfont.KX_RADICALS_TAB)
+                        if original else None
+                    )
+                return result
+        except Exception as exc:
+            logger.debug(f"练习页使用原字体显示：{type(exc).__name__}")
+            return {}
 
     def __init__(self, html_content: Optional[str] = None):
         """初始化字体解码器。

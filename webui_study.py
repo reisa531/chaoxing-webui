@@ -72,6 +72,7 @@ class Task:
         self.hold = None
         self.strict = False
         self.expect_quiz = False
+        self.needs_answer = False
         self.submitted = False
         self.quiz = None
         self.total = self.processed = self.skipped = self.failed = 0
@@ -852,6 +853,7 @@ def await_confirmation(task, client, key, chapter, reason, *, receipt_page=None)
         "title": task.current,
         "reason": reason,
         "quiz": task.expect_quiz,
+        "needsAnswer": task.needs_answer,
     }
     task.note(reason)
 
@@ -890,6 +892,7 @@ def run_chapter(task, client, page, key, chapter, bank, config, history):
     title = client.course(key)["title"]
     task.strict = strict_order(opts, config["tiku"])
     task.expect_quiz = False
+    task.needs_answer = False
     task.submitted = False
     before_media = task.media_finished
     task.current = title + " · " + chapter["title"]

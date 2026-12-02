@@ -1,9 +1,13 @@
 import base64
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, patch
+
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from tests.test_webui import COURSE, HEADERS, POINT, QUESTIONS
 from webui_catalog import Catalog
@@ -115,6 +119,63 @@ class CliControlsTest(unittest.TestCase):
             self.post(route + "suggestions", {}).json, {"answers": {}, "total": 0}
         )
         bank.assert_not_called()
+
+    def test_readable_practice_uses_cli_glyphs_and_preserves_draft_values(self):
+        from api.cxsecret_font import fonthash_dao
+
+        font = FontBuilder(1000, isTTF=True)
+        names = [".notdef", "known", "unknown"]
+        font.setupGlyphOrder(names)
+        font.setupCharacterMap({0xE000: "known", 0xE001: "unknown"})
+        glyphs = {}
+        for index, name in enumerate(names):
+            pen = TTGlyphPen(None)
+            if index:
+                pen.moveTo((0, 0))
+                pen.lineTo((40 * index, 0))
+                pen.lineTo((0, 40))
+                pen.closePath()
+            glyphs[name] = pen.glyph()
+        font.setupGlyf(glyphs)
+        font.setupHorizontalMetrics({name: (500, 0) for name in names})
+        font.setupHorizontalHeader(ascent=700, descent=-200)
+        font.setupNameTable({"familyName": "Practice", "styleName": "Regular"})
+        font.setupOS2()
+        font.setupPost()
+        output = BytesIO()
+        font.save(output)
+        encoded = base64.b64encode(output.getvalue()).decode()
+        self.enterContext(
+            patch.dict(fonthash_dao.hash_map, {"8dc610848cded5745617aaafc721381c": "uni5B89"})
+        )
+        style = f'<style id="cxSecretStyle">@font-face{{src:url(data:font/ttf;base64,{encoded})}}</style>'
+        known = QUESTIONS.replace("作品名称？", '读 <span class="font-cxsecret">&#xE000;</span>')
+        known = known.replace("甲", '<b class="font-cxsecret">&#xE000;</b>')
+        page = Mock(text=style + known)
+        self.enterContext(patch.object(self.catalog, "cards", return_value=[
+            ([{"type": "workid", "jobid": "example"}], {})
+        ]))
+        self.enterContext(patch.object(self.catalog, "work_page", return_value=page))
+        route = "/api/courses/12-21/chapters"
+        self.client.get(route, headers=HEADERS)
+
+        def review():
+            return self.client.get(route + "/9/review", headers=HEADERS).json
+
+        result = review()
+        (question,) = result["questions"]
+        self.assertEqual(
+            question["readable"], {"title": "读 安", "options": ["A. 安", "B. 乙"]}
+        )
+        self.assertEqual(question["options"], ["A. \ue000", "B. 乙"])
+        self.assertNotIn("fonts", result)
+
+        page.text += known.replace('data="7"', 'data="8"').replace("&#xE000;", "&#xE001;")
+        result = review()
+        decoded, fallback = result["questions"]
+        self.assertEqual(decoded, question)
+        self.assertNotIn("readable", fallback)
+        self.assertEqual(result["fonts"][fallback["font"]], encoded)
 
     def test_official_views_and_activity_list(self):
         owner = {"owner": self.owner}

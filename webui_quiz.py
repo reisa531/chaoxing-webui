@@ -158,10 +158,12 @@ def perform_quiz(frame, task, bank, fields, previous=None):
         task.attend("测验页没有可用的作答按钮，也未显示提交回执，请在官网核对。")
         return "manual"
     if not bank:
+        task.needs_answer = True
         task.attend("本章测验需要手动作答。")
         return "manual"
     nodes = frame.locator(QUESTIONS).all()
     if frame.locator("#cxSecretStyle,.singleQuesId .font-cxsecret:visible").count():
+        task.needs_answer = True
         task.attend(f"本章 {len(nodes)} 道题使用平台的保护字体，请在官方测验中作答。")
         return "manual"
     if frame.locator(

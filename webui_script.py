@@ -67,6 +67,7 @@ def process_quiz(task, client, page, bank, fields):
                 return "confirmed"
         return "manual"
     if not bank:
+        task.needs_answer = True
         return "manual"
     form = soup.select_one("form .singleQuesId .TiMu")
     if not form:
@@ -95,6 +96,7 @@ def process_quiz(task, client, page, bank, fields):
     ):
         return "manual"
     if soup.select_one("#cxSecretStyle,.singleQuesId .font-cxsecret"):
+        task.needs_answer = True
         return "manual"
     if any(
         not node.select_one(".TiMu .Zy_TItle") for node in form.select(".singleQuesId")

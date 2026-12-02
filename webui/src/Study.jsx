@@ -26,6 +26,13 @@ const states = {
   finished: "已结束",
 };
 const terminal = ["stopped", "failed", "finished"];
+function holdLabel(holds) {
+  const count = holds.filter(
+    (h) => h.needsAnswer ?? h.reason?.includes("保护字体，请在官方测验中作答"),
+  ).length;
+  if (count === holds.length) return "等待作答";
+  return count ? "等待作答或平台确认" : "等待学习通确认";
+}
 function clock(seconds) {
   const whole = Math.floor(seconds);
   return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
@@ -340,7 +347,7 @@ export default function Study({ account, initialCourse }) {
                             job.holds?.length &&
                             (!job.lanes?.length ||
                               job.holds.length === job.lanes.length)
-                              ? "等待学习通确认"
+                              ? holdLabel(job.holds)
                               : states[job.state]}
                           </Tag>
                         </div>
@@ -435,7 +442,7 @@ export default function Study({ account, initialCourse }) {
                             key={h.course + "-" + h.chapter}
                             type="warning"
                             showIcon
-                            title={"等待学习通确认 · " + h.title}
+                            title={holdLabel([h]) + " · " + h.title}
                             description={
                               <>
                                 {h.reason} 每 30 秒自动核对。
