@@ -4,6 +4,7 @@ import configparser
 import json
 import os
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 from urllib.parse import urlparse
@@ -11,6 +12,7 @@ from urllib.parse import urlparse
 from api.answer import PROVIDER_REGISTRY, Tiku
 from api.notification import NotificationFactory
 from webui_catalog import CatalogError
+from webui_github_bank import GitHubWeBan, OptionAwareChain
 
 PROFILES = Path("saves/webui-settings")
 TEMPLATE = Path(__file__).with_name("config_template.ini")
@@ -28,6 +30,7 @@ STUDY = {
     "mode": "quiet",
     "speed": "1",
     "jobs": "1",
+    "chapter_workers": "1",
     "notopen_action": "ask",
     "retry_interval": "1",
     "work_redo_enabled": "false",
@@ -39,6 +42,7 @@ STUDY = {
 NUMBERS = {
     "speed": (1, 2),
     "jobs": (1, 8),
+    "chapter_workers": (1, 8),
     "retry_interval": (0, 60),
     "work_max_retries": (0, 10),
     "cover_rate": (0, 1),
@@ -50,6 +54,7 @@ NUMBERS = {
     "likeapi_retry_times": (0, 10),
 }
 INTEGERS = {
+    "chapter_workers",
     "jobs",
     "work_max_retries",
     "min_interval_seconds",
@@ -71,12 +76,23 @@ def defaults():
     }
 
 
-def load(owner, folder=PROFILES):
+def course_path(owner, course, folder):
+    return folder / owner / (sha256(course.encode()).hexdigest() + ".json")
+
+
+def overrides(owner, course, folder):
+    path = course_path(owner, course, folder)
+    return json.loads(path.read_text(encoding="utf8")) if path.exists() else {}
+
+
+def load(owner, folder=PROFILES, course=None):
     value = defaults()
     path = folder / (owner + ".json")
     if path.exists():
         for section, fields in json.loads(path.read_text(encoding="utf8")).items():
             value[section].update(fields)
+    if course is not None:
+        value["tiku"].update(overrides(owner, course, folder))
     return value
 
 
@@ -91,9 +107,18 @@ def public(value):
     return {"settings": masked, "saved": saved}
 
 
-def save(owner, patch, folder=PROFILES):
+def save(owner, patch, folder=PROFILES, course=None):
     with LOCK:
-        cfg = load(owner, folder)
+        cfg = load(owner, folder, course)
+        if course is not None:
+            path = course_path(owner, course, folder)
+            if patch == {"inherit": True}:
+                path.unlink(missing_ok=True)
+                return public(load(owner, folder))
+            if not isinstance(patch, dict) or set(patch) - {"tiku"}:
+                raise CatalogError("课程设置仅支持题库与测验。", 400)
+        else:
+            path = folder / (owner + ".json")
         if not isinstance(patch, dict):
             raise CatalogError("设置格式错误。", 400)
         for section, fields in patch.items():
@@ -108,14 +133,22 @@ def save(owner, patch, folder=PROFILES):
                     raise CatalogError("设置字段无效。", 400)
                 cfg[section][key] = value.strip()
         validate(cfg)
-        folder.mkdir(parents=True, exist_ok=True)
+        data = (
+            cfg
+            if course is None
+            else {
+                **overrides(owner, course, folder),
+                **{k: cfg["tiku"][k] for k in patch.get("tiku", {})},
+            }
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf8", dir=folder, delete=False
+            mode="w", encoding="utf8", dir=path.parent, delete=False
         ) as f:
             try:
-                json.dump(cfg, f, ensure_ascii=False)
+                json.dump(data, f, ensure_ascii=False)
                 f.close()
-                os.replace(f.name, folder / (owner + ".json"))
+                os.replace(f.name, path)
             finally:
                 Path(f.name).unlink(missing_ok=True)
         return public(cfg)
@@ -137,7 +170,7 @@ def validate(cfg):
                     raise CatalogError(f"{k} 的有效范围为 {low} 到 {high}。", 400)
     providers = [v.strip() for v in cfg["tiku"]["provider"].split(",") if v.strip()]
     if (
-        any(v not in PROVIDER_REGISTRY for v in providers)
+        any(v not in PROVIDER_REGISTRY and v != "GitHubWeBan" for v in providers)
         or cfg["notification"]["provider"] not in NOTICES
     ):
         raise CatalogError("请选择列表中的服务。", 400)
@@ -168,7 +201,17 @@ def answer_service(fields):
     if not providers:
         return None
     conf["provider"] = ",".join(providers)
-    service = Tiku.get_tiku_from_config(conf)
+    if "GitHubWeBan" in providers:
+        chain = [
+            GitHubWeBan(conf)
+            if name == "GitHubWeBan"
+            else Tiku.get_tiku_from_config({**conf, "provider": name})
+            for name in providers
+        ]
+        service = OptionAwareChain(chain) if len(chain) > 1 else chain[0]
+        service.config_set(conf)
+    else:
+        service = Tiku.get_tiku_from_config(conf)
     service.init_tiku()
     if service.DISABLE:
         raise CatalogError("题库未能初始化，请检查服务地址和密钥。", 400)

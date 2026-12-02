@@ -98,6 +98,7 @@ def process_quiz(task, client, page, bank, fields):
             task.delay(float(fields["delay"]))
         answers = task.lookup(lambda q=q: bank.query_all([dict(q)]))
         answer = quiz_answer(q, answers[0] if answers else None, bank)
+        task.quiz = {"queried": i + 1, "total": len(questions)}
         form_data.update(q["answerField"])
         if answer is not None:
             form_data["answer" + q["id"]] = answer
@@ -148,7 +149,9 @@ def study_in_script(client, key, chapter, task, bank, config):
                 seen.add(job["jobid"])
                 page = client.work_page(course, chapter["id"], job, info)
                 result = process_quiz(task, client, page, bank, config["tiku"])
-                if result == "manual":
+                if result == "saved" and config["tiku"]["submit"] == "true":
+                    manual.add("已暂存，覆盖率未达到自动提交门槛的测验")
+                elif result == "manual":
                     manual.add("章节测验")
                 else:
                     handled = True

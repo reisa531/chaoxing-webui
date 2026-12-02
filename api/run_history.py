@@ -49,9 +49,9 @@ class RunHistory:
             self.available = False
             logger.warning("无法保存本地章节运行记录: {}", exc)
 
-    def studying(self, course, chapter):
+    def studying(self, course, chapter, *, lane=None):
         with self.lock:
-            self.state["active"][str(get_ident())] = {
+            self.state["active"][lane or str(get_ident())] = {
                 "course": course,
                 "chapter": chapter,
             }
@@ -62,9 +62,9 @@ class RunHistory:
             self.state["active"].pop(str(get_ident()), None)
             self.write()
 
-    def record(self, course, chapter, outcome, *, reason=None):
+    def record(self, course, chapter, outcome, *, reason=None, lane=None):
         with self.lock:
-            self.state["active"].pop(str(get_ident()), None)
+            self.state["active"].pop(lane or str(get_ident()), None)
             self.state[outcome] += 1
             self.state["events"].append(
                 {

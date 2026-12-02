@@ -13,7 +13,7 @@ import {
 } from "antd";
 import { PlayCircleOutlined, SettingOutlined } from "@ant-design/icons";
 import { api, OfficialButton, Problem } from "./shared";
-import StudySettings from "./StudySettings";
+import StudySettings, { banks } from "./StudySettings";
 const states = {
   running: "运行中",
   waiting: "待本人处理",
@@ -42,6 +42,7 @@ export default function Study({ account, initialCourse }) {
     [error, fail] = useState(null);
   const [ready, setReady] = useState(false);
   const epoch = useRef(0);
+  const [courseEditor, setCourseEditor] = useState(null);
   useEffect(() => {
     const ctl = new AbortController();
     let timer;
@@ -70,15 +71,53 @@ export default function Study({ account, initialCourse }) {
     };
   }, []);
   const active = job && !terminal.includes(job.state);
-  async function control(op) {
+  async function editCourse(course) {
+    setBusy(true);
+    fail(null);
+    try {
+      const data = await api("courses/" + course.key + "/quiz-settings");
+      setCourseEditor({ course, data });
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function quizSummary(key) {
+    if (!profile) return "";
+    const cfg = { ...profile.settings.tiku, ...profile.courseQuiz?.[key] };
+    const names = cfg.provider
+      .split(",")
+      .filter(Boolean)
+      .map((p) => banks[p] || p)
+      .join(" → ");
+    return (
+      (names || "手动") +
+      " · " +
+      (cfg.submit === "true"
+        ? "自动提交 ≥ " + Math.round(Number(cfg.cover_rate) * 100) + "%"
+        : "手动提交")
+    );
+  }
+  async function control(op, lane) {
     ++epoch.current;
     setBusy(true);
     fail(null);
     try {
       setJob(
         await api(
-          op === "start" ? "study" : "study/" + job.id + "/" + op,
-          op === "start" ? { courses: keys } : {},
+          op === "start"
+            ? "study"
+            : "study/" +
+                job.id +
+                "/" +
+                (lane ? "lanes/" + lane.id + "/" : "") +
+                op,
+          op === "start"
+            ? { courses: keys }
+            : lane
+              ? { current: lane.current }
+              : {},
         ),
       );
     } catch (e) {
@@ -144,21 +183,34 @@ export default function Study({ account, initialCourse }) {
           </Checkbox>
           <div className="study-courses">
             {matches.map((c) => (
-              <Checkbox
-                key={c.key}
-                disabled={!!active}
-                checked={keys.includes(c.key)}
-                onChange={(e) =>
-                  select(
-                    e.target.checked
-                      ? [...keys, c.key]
-                      : keys.filter((k) => k !== c.key),
-                  )
-                }
-              >
-                <strong>{c.title}</strong>
-                <small>{c.teacher}</small>
-              </Checkbox>
+              <div key={c.key} className="study-course-row">
+                <Checkbox
+                  disabled={!!active}
+                  checked={keys.includes(c.key)}
+                  onChange={(e) =>
+                    select(
+                      e.target.checked
+                        ? [...keys, c.key]
+                        : keys.filter((k) => k !== c.key),
+                    )
+                  }
+                >
+                  <strong>{c.title}</strong>
+                  <small>{c.teacher}</small>
+                </Checkbox>
+                <div className="course-quiz-summary">
+                  <small>{quizSummary(c.key)}</small>
+                  <Button
+                    type="link"
+                    size="small"
+                    disabled={busy || active || !profile}
+                    onClick={() => editCourse(c)}
+                    aria-label={c.title + "的题库设置"}
+                  >
+                    题库设置
+                  </Button>
+                </div>
+              </div>
             ))}
           </div>
           {!matches.length && (
@@ -238,6 +290,52 @@ export default function Study({ account, initialCourse }) {
                             {job.playback.rate}×
                           </p>
                         )}
+                        {(job.lanes || []).map((lane) => {
+                          const m = lane.playback;
+                          const q = lane.quiz;
+                          const total = m?.duration || q?.total;
+                          const position = m?.position ?? q?.queried;
+                          const value = m
+                            ? clock(m.position) +
+                              (m.duration ? " / " + clock(m.duration) : "")
+                            : q
+                              ? q.queried + " / " + q.total + " 题"
+                              : null;
+                          return (
+                            <div key={lane.id} className="study-lane">
+                              <strong>{lane.current}</strong>
+                              <div className="lane-status">
+                                <span>
+                                  {job.state === "paused"
+                                    ? "已暂停"
+                                    : m
+                                      ? m.buffering
+                                        ? "缓冲中"
+                                        : "播放中"
+                                      : lane.detail}
+                                </span>
+                                <span>{value}</span>
+                              </div>
+                              {total > 0 && (
+                                <Progress
+                                  aria-label={lane.current}
+                                  percent={Math.min(
+                                    100,
+                                    Math.floor((100 * position) / total),
+                                  )}
+                                  size="small"
+                                />
+                              )}
+                              <Button
+                                size="small"
+                                disabled={busy || job.state !== "running"}
+                                onClick={() => control("skip", lane)}
+                              >
+                                跳过本章
+                              </Button>
+                            </div>
+                          );
+                        })}
                         {!!job.pendingItems?.length && (
                           <details>
                             <summary>
@@ -354,11 +452,33 @@ export default function Study({ account, initialCourse }) {
           />
         </section>
       </div>
+      {courseEditor && (
+        <StudySettings
+          profile={courseEditor.data}
+          course={courseEditor.course}
+          close={() => setCourseEditor(null)}
+          saved={(data) => {
+            setProfile((prev) => {
+              const courseQuiz = { ...prev.courseQuiz };
+              if (data.overridden) {
+                const { provider, cover_rate, submit } = data.settings.tiku;
+                courseQuiz[courseEditor.course.key] = {
+                  provider,
+                  cover_rate,
+                  submit,
+                };
+              } else delete courseQuiz[courseEditor.course.key];
+              return { ...prev, courseQuiz };
+            });
+            api("study/settings").then(setProfile).catch(fail);
+          }}
+        />
+      )}
       {edit && profile && (
         <StudySettings
           profile={profile}
           close={() => open(false)}
-          saved={setProfile}
+          saved={(data) => setProfile((prev) => ({ ...prev, ...data }))}
         />
       )}
     </>

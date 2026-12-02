@@ -190,3 +190,92 @@ class StudyModesTest(unittest.TestCase):
             (observations, task.events),
         )
         self.assertIn("课程页面显示已提交", task.events)
+
+    @unittest.skipUnless(
+        os.environ.get("CX_BROWSER_TESTS") and sync_playwright,
+        "requires Playwright Firefox",
+    )
+    def test_shared_browser_lanes_play_concurrently_and_submit_after_media(self):
+        from playwright.sync_api import Browser
+
+        from webui_github_bank import make_index
+        from webui_settings import answer_service
+
+        self.cfg["study"]["chapter_workers"] = "2"
+        self.cfg["course_quiz"] = {
+            "12-21": {**self.cfg["tiku"], "provider": "GitHubWeBan"}
+        }
+        self.points.append({**self.points[-1], "id": "3", "title": "章节3"})
+        for p in self.points:
+            p["url"] = "https://mooc1.chaoxing.com/lesson/" + p["id"]
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as audio:
+            audio.setparams((1, 2, 8000, 0, "NONE", "PCM"))
+            audio.writeframes(b"\0" * 48000)
+        data = b64encode(wav.getvalue()).decode()
+        html = (
+            f'<audio controls src="data:audio/wav;base64,{data}"></audio>'
+            + QUIZ.replace(
+                "document.querySelector('output').textContent='提交成功'",
+                "if(document.querySelector('audio').ended && document.querySelector('input[value=B]').checked){console.log('accepted'); document.querySelector('output').textContent='提交成功'}",
+            )
+        )
+        events = []
+        contexts = []
+        new_context = Browser.new_context
+
+        def context(browser, **kwargs):
+            ctx = new_context(browser, **kwargs)
+            contexts.append(ctx)
+            ctx.on(
+                "console",
+                lambda msg: (
+                    events.append(("quiz", msg.page.url))
+                    if msg.text == "accepted"
+                    else None
+                ),
+            )
+
+            def route(r):
+                events.append(("open", r.request.url))
+                r.fulfill(content_type="text/html; charset=utf-8", body=html)
+
+            ctx.route("**/*", route)
+            return ctx
+
+        task = Task("quiet")
+        simultaneous = []
+        observe = Task.update_playback
+
+        def sample(lane, playback):
+            observe(lane, playback)
+            lanes = task.snapshot()["lanes"]
+            if len(lanes) == 2 and all(
+                x["playback"]
+                and x["playback"]["position"] > 0
+                and not x["playback"]["paused"]
+                for x in lanes
+            ):
+                simultaneous.append([x["current"] for x in lanes])
+
+        rows = {
+            "作品名称？": {"type": 1, "optionList": [{"content": "乙", "isCorrect": 1}]}
+        }
+        with (
+            patch.object(Browser, "new_context", context),
+            patch.object(Task, "update_playback", sample),
+            patch("webui_github_bank.load_index", return_value=make_index(rows)),
+            patch("webui_study.answer_service", side_effect=answer_service),
+        ):
+            run(task, self.catalog, ["12-21"], self.cfg)
+        self.assertEqual(len(contexts), 1)
+        self.assertTrue(simultaneous, events)
+        self.assertEqual(task.snapshot()["mediaFinished"], 3)
+        self.assertEqual(task.snapshot()["processed"], 3)
+        self.assertEqual(len([e for e in events if e[0] == "quiz"]), 3)
+        self.assertLess(
+            next(i for i, e in enumerate(events) if e[0] == "quiz"),
+            next(
+                i for i, e in enumerate(events) if e == ("open", self.points[-1]["url"])
+            ),
+        )

@@ -22,7 +22,10 @@ def normalize(text):
 def choice_indexes(answer, options, kind, bank):
     if not answer:
         return []
-    labels = [re.sub(r"^[A-Z][.．、:：)）]\s*", "", opt, flags=re.I) for opt in options]
+    labels = [
+        re.sub(r"^[A-Z](?:[.．、:：)）]\s*|\s+)", "", opt, flags=re.IGNORECASE)
+        for opt in options
+    ]
     if kind == "judgement":
         wanted = check_judgement(answer, bank.true_list, bank.false_list)
         return [
@@ -138,6 +141,9 @@ def perform_quiz(frame, task, bank, fields, previous=None):
         task.attend("本章测验需要手动作答。")
         return "manual"
     nodes = frame.locator(QUESTIONS).all()
+    if frame.locator("#cxSecretStyle,.singleQuesId .font-cxsecret:visible").count():
+        task.attend(f"本章 {len(nodes)} 道题使用平台的保护字体，请在官方测验中作答。")
+        return "manual"
     parsed = [question_data(node) for node in nodes]
     inputs = [dict(q) for q, _ in parsed]
     task.note(f"正在为 {len(inputs)} 道章节题目查询题库")
@@ -148,21 +154,23 @@ def perform_quiz(frame, task, bank, fields, previous=None):
             task.delay(float(fields["delay"]))
         answer = task.lookup(lambda q=question: bank.query_all([q])[0])
         answers.append(answer)
+        task.quiz = {"queried": index + 1, "total": len(inputs)}
     signature = tuple(str(value or "") for value in answers)
     if previous is not None:
         if signature in previous:
             task.attend("重做查询得到相同答案，需要核对原题。")
             return "manual"
         previous.add(signature)
+    if not any(answers):
+        task.attend(f"题库未匹配这 {len(nodes)} 道题，请在官方测验中作答。")
+        return "manual"
     matched = 0
     for node, (info, labels), answer in zip(nodes, parsed, answers):
         task.checkpoint()
         if info["title"] and fill(node, info, labels, answer, bank):
             matched += 1
     if matched < len(nodes) and "TikuManual" in fields.get("provider", "").split(","):
-        task.attend(
-            f"题库已填写 {matched}/{len(nodes)} 题，其余题目需要手动作答。"
-        )
+        task.attend(f"题库已填写 {matched}/{len(nodes)} 题，其余题目需要手动作答。")
         return "manual"
     ratio = matched / len(nodes) if nodes else 0
     submit = (
@@ -173,7 +181,9 @@ def perform_quiz(frame, task, bank, fields, previous=None):
     verb = "提交" if submit else "保存"
     button = action(
         frame,
-        ["提交", "提交作业", "提交测验"] if submit else ["暂存", "保存", "保存答案"],
+        ["提交", "提交作业", "提交测验", "Submit"]
+        if submit
+        else ["暂存", "保存", "保存答案", "Save"],
     )
     task.note(f"题库已填写 {matched}/{len(nodes)} 题")
     if not button or not matched:
@@ -181,13 +191,17 @@ def perform_quiz(frame, task, bank, fields, previous=None):
         return "manual"
     task.checkpoint()
     expected = re.compile(
-        r"提交成功|已提交|作业已完成|测验已完成"
+        r"提交成功|已提交|作业已完成|测验已完成|Successfully submitted|Submitted successfully"
         if submit
-        else r"暂存成功|保存成功|已保存|已暂存"
+        else r"暂存成功|保存成功|已保存|已暂存|Saved successfully"
     )
 
     def handle_dialog(dialog):
-        if submit and dialog.type == "confirm" and "提交" in dialog.message:
+        if (
+            submit
+            and dialog.type == "confirm"
+            and re.search(r"提交|submit", dialog.message, re.IGNORECASE)
+        ):
             dialog.accept()
         else:
             dialog.dismiss()
@@ -203,9 +217,13 @@ def perform_quiz(frame, task, bank, fields, previous=None):
             if has_feedback(frame, expected):
                 task.note("课程页面显示已" + verb)
                 return "submitted" if submit else "saved"
-            dialog = frame.get_by_role("dialog").filter(has_text=re.compile("提交"))
+            dialog = frame.get_by_role("dialog").filter(
+                has_text=re.compile("提交|submit", re.IGNORECASE)
+            )
             if submit and not confirmed and dialog.count() == 1:
-                confirm = action(dialog, ["确认提交", "确定提交", "确定"])
+                confirm = action(
+                    dialog, ["确认提交", "确定提交", "确定", "Submit", "Confirm", "OK"]
+                )
                 if confirm:
                     confirm.click()
                     confirmed = True

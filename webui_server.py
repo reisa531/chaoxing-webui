@@ -240,7 +240,7 @@ def create_app(
         item = connected()
         with item["lock"]:
             client = item["catalog"]
-            fields = profiles.load(client.owner, profile_folder)["tiku"]
+            fields = profiles.load(client.owner, profile_folder, key)["tiku"]
             questions = client.review(key, chapter)["questions"]
         bank = profiles.answer_service(fields)
         if not bank:
@@ -271,7 +271,32 @@ def create_app(
         owner = connected()["catalog"].owner
         if request.method == "POST":
             return profiles.save(owner, request.get_json(silent=True), profile_folder)
-        return profiles.public(profiles.load(owner, profile_folder))
+        result = profiles.public(profiles.load(owner, profile_folder))
+        result["courseQuiz"] = {
+            key: {
+                k: fields[k]
+                for k in ("provider", "cover_rate", "submit")
+                if k in fields
+            }
+            for key in connected()["catalog"].courses
+            if (fields := profiles.overrides(owner, key, profile_folder))
+        }
+        return result
+
+    @app.route("/api/courses/<key>/quiz-settings", methods=["GET", "POST"])
+    def course_quiz_settings(key):
+        client = connected()["catalog"]
+        client.course(key)
+        if request.method == "POST":
+            result = profiles.save(
+                client.owner, request.get_json(silent=True), profile_folder, key
+            )
+        else:
+            result = profiles.public(profiles.load(client.owner, profile_folder, key))
+        result["overridden"] = bool(
+            profiles.overrides(client.owner, key, profile_folder)
+        )
+        return result
 
     @app.post("/api/study/settings/import")
     def import_study_settings():
@@ -288,6 +313,14 @@ def create_app(
             cfg = profiles.load(client.owner, profile_folder)
             if cfg["study"]["media"] == cfg["study"]["quiz"] == "false":
                 raise CatalogError("至少开启课程播放或章节测验中的一项。", 400)
+            keys = fields.get("courses")
+            if isinstance(keys, list) and all(
+                isinstance(k, str) and k in client.courses for k in keys
+            ):
+                cfg["course_quiz"] = {
+                    k: profiles.load(client.owner, profile_folder, k)["tiku"]
+                    for k in set(keys)
+                }
             with item["lock"]:
                 return jsonify(study.start(client, fields.get("courses"), cfg)), 201
         task = study.current(client.owner)
@@ -299,6 +332,24 @@ def create_app(
         if not task or task.id != task_id:
             raise CatalogError("找不到这个学习任务。", 404)
         task.control(op)
+        return task.snapshot()
+
+    @app.post("/api/study/<task_id>/lanes/<lane_id>/skip")
+    def skip_lane(task_id, lane_id):
+        task = study.current(connected()["catalog"].owner)
+        if not task or task.id != task_id:
+            raise CatalogError("找不到这个学习任务。", 404)
+        fields = request.get_json(silent=True)
+        with task.condition:
+            lane = next((x for x in task.lanes if x.id == lane_id), None)
+            if (
+                not lane
+                or not isinstance(fields, dict)
+                or fields.get("current") != lane.current
+                or task.state != "running"
+            ):
+                raise CatalogError("正在运行的章节已更换。", 409)
+            lane.control("skip")
         return task.snapshot()
 
     @app.get("/api/runs")

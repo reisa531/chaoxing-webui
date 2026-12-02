@@ -4,6 +4,7 @@ import re
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from queue import Empty, SimpleQueue
 from threading import Condition, Lock, Thread
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -25,7 +26,8 @@ from webui_settings import answer_service, notify
 DONE = {"finished", "failed", "stopped"}
 PLATFORM_DONE = re.compile(r"本章节任务已完成|本节任务点已全部完成")
 TAB_NAMES = re.compile(
-    r"^\s*\d*\s*(?:学习|章节)?(?:视频|音频|测验|测试|阅读|文档|课件|直播|PPT)\s*$", re.I
+    r"^\s*\d*\s*(?:学习|章节)?(?:视频|音频|测验|测试|阅读|文档|课件|直播|PPT)\s*$",
+    re.IGNORECASE,
 )
 MEDIA = 'video:visible,audio[controls]:visible,audio[src]:not([src=""]),audio:has(source[src])'
 
@@ -54,6 +56,8 @@ class Task:
         self.detail = ""
         self.current = ""
         self.events = []
+        self.lanes = []
+        self.quiz = None
         self.total = self.processed = self.skipped = self.failed = 0
         self.media = None
         self.playback = None
@@ -61,8 +65,9 @@ class Task:
 
     def snapshot(self):
         with self.condition:
-            return {
+            result = {
                 "id": self.id,
+                "quiz": self.quiz,
                 "mode": self.mode,
                 "pending": self.pending,
                 "pendingItems": list(self.pending_items),
@@ -77,6 +82,21 @@ class Task:
                 "skipped": self.skipped,
                 "failed": self.failed,
             }
+
+            lanes = [lane.snapshot() for lane in self.lanes]
+            result["lanes"] = [
+                {
+                    k: lane[k]
+                    for k in ("id", "current", "detail", "playback", "quiz", "state")
+                }
+                for lane in lanes
+                if lane["current"]
+            ]
+            for lane in lanes:
+                for k in ("mediaFinished", "pending", "processed", "skipped", "failed"):
+                    result[k] += lane[k]
+                result["pendingItems"].extend(lane["pendingItems"])
+            return result
 
     def note(self, message):
         with self.condition:
@@ -102,24 +122,37 @@ class Task:
                 self.state = "running"
             else:
                 raise CatalogError("当前状态下无法执行此操作。", 409)
+            for lane in self.lanes:
+                # Browser tabs pause together on the owning Playwright thread.
+                if op == "stop" or self.mode == "script" and op in ("pause", "resume"):
+                    with lane.condition:
+                        if lane.state not in DONE and lane.state != "stopping":
+                            lane.control(op)
             self.condition.notify_all()
 
     def checkpoint(self):
-        paused_media = False
+        paused_media = []
         with self.condition:
-            while self.state == "paused":
-                if self.media and not paused_media:
-                    paused_media = self.media.evaluate(
+            if self.state == "paused":
+                media = (
+                    [self.media]
+                    if not self.lanes
+                    else [lane.media for lane in self.lanes]
+                )
+                for player in media:
+                    if player is not None and player.evaluate(
                         "e=>{const playing=!e.paused; e.pause(); return playing}"
-                    )
+                    ):
+                        paused_media.append(player)
+            while self.state == "paused":
                 self.condition.wait(0.4)
             if self.state == "stopping":
                 raise Stopped()
             if self.command == "skip":
                 self.command = None
                 raise Skipped()
-        if paused_media:
-            self.media.evaluate("e=>e.play().catch(()=>{})")
+        for player in paused_media:
+            player.evaluate("e=>e.play().catch(()=>{})")
 
     def attend(self, message):
         self.checkpoint()
@@ -324,7 +357,10 @@ def play_media(player, task, speed):
             if sample["error"]:
                 raise CatalogError("课程播放器报告错误。")
             if sample["paused"] and not sample["buffering"]:
-                task.attend("官方播放器已暂停，需要手动播放。")
+                position = int(sample["position"])
+                task.attend(
+                    f"官方播放器在 {position // 60}:{position % 60:02d} 暂停，请在原章节查看。"
+                )
             task.delay(0.6)
         with task.condition:
             task.media_finished += 1
@@ -412,6 +448,8 @@ def study_view(page, task, bank, config, expected=None):
             if bank:
                 bank.set_work_feedback(None)
             result = perform_quiz(f, task, bank, config["tiku"], attempts)
+            if result == "saved" and config["tiku"]["submit"] == "true":
+                task.attend("已暂存已匹配的答案，覆盖率未达到本课的自动提交门槛。")
             if result == "manual":
                 task.note("已返回人工处理的章节测验")
             retries = (
@@ -563,98 +601,202 @@ def run(task, client, keys, config):
                     task.attend(message)
                 else:
                     task.defer(client.course(key)["title"], message, HOME)
-    bank = answer_service(config["tiku"]) if opts["quiz"] == "true" else None
-    if bank and config["tiku"]["check_llm_connection"] == "true":
-        for provider in getattr(bank, "providers", [bank]):
-            if hasattr(provider, "check_llm_connection") and not task.lookup(
-                provider.check_llm_connection
-            ):
-                raise CatalogError("模型连接失败，请检查服务地址和密钥。")
-    task.checkpoint()
-    task.total = sum(len(points) for _, points in directories)
+    queue = SimpleQueue()
+    for key, points in directories:
+        if task.mode != "desktop":
+            points = sorted(
+                points, key=lambda p: (p["locked"], not p.get("pendingCount"))
+            )
+        for chapter in points:
+            queue.put((key, chapter))
+    task.total = queue.qsize()
     history = RunHistory(task.total, source="webui")
+
+    def consume(lane, catalog, page):
+        banks = {}
+        while True:
+            lane.checkpoint()
+            try:
+                key, chapter = queue.get_nowait()
+            except Empty:
+                return
+            fields = config.get("course_quiz", {}).get(key, config["tiku"])
+            if key not in banks:
+                bank = answer_service(fields) if opts["quiz"] == "true" else None
+                if bank and fields["check_llm_connection"] == "true":
+                    for provider in getattr(bank, "providers", [bank]):
+                        if hasattr(
+                            provider, "check_llm_connection"
+                        ) and not lane.lookup(provider.check_llm_connection):
+                            raise CatalogError("模型连接失败，请检查服务地址和密钥。")
+                banks[key] = bank
+            run_chapter(
+                lane,
+                catalog,
+                page,
+                key,
+                chapter,
+                banks[key],
+                {**config, "tiku": fields},
+                history,
+            )
+            if lane is not task:
+                task.note(f"{chapter['title']} · {lane.detail}")
+
     try:
         if task.total:
+            width = (
+                min(int(opts.get("chapter_workers", "1")), task.total)
+                if task.mode != "desktop"
+                else 1
+            )
             with study_page(task.mode, client) as page:
-                for key, points in directories:
-                    title = client.course(key)["title"]
-                    if task.mode != "desktop":
-                        points = sorted(
-                            points,
-                            key=lambda p: (p["locked"], not p.get("pendingCount")),
-                        )
-                    for chapter in points:
-                        before_media = task.media_finished
-                        task.current = title + " · " + chapter["title"]
-                        history.studying(title, chapter["title"])
-                        reason = None
-                        try:
-                            task.checkpoint()
-                            opened = retry_locked(client, key, chapter, task, opts)
-                            if (
-                                task.mode == "quiet"
-                                and opened["visited"]
-                                and opts["work_redo_enabled"] == "false"
-                            ):
-                                task.note("学习通目录已标记本章完成")
-                            elif page is None:
-                                if (
-                                    study_in_script(
-                                        client, key, opened, task, bank, config
-                                    )
-                                    is False
-                                ):
-                                    raise Skipped()
-                            else:
-                                study_chapter(page, opened, task, bank, config)
-                            outcome = "success"
-                            task.processed += 1
-                        except NeedsAttention as exc:
-                            outcome = "pending"
-                            reason = (
-                                "本章已有音视频播完。"
-                                if task.media_finished > before_media
-                                else ""
-                            ) + str(exc)
-                            task.defer(
-                                task.current,
-                                reason,
-                                chapter["url"],
-                                course=key,
-                                chapter=chapter["id"],
-                            )
-                        except CatalogError as exc:
-                            if task.mode != "desktop" and exc.status in (401, 403):
-                                outcome = "pending"
-                                reason = str(exc)
-                                task.defer(
-                                    task.current,
-                                    reason,
-                                    chapter["url"],
-                                    course=key,
-                                    chapter=chapter["id"],
-                                )
-                            else:
-                                outcome = "failed"
-                                task.failed += 1
-                                task.note(str(exc))
-                        except Skipped:
-                            outcome = "skipped"
-                            task.skipped += 1
-                            task.note("已跳过当前章节")
-                        except BrowserError:
-                            if page is not None and page.is_closed():
-                                raise
-                            task.checkpoint()
-                            outcome = "failed"
-                            task.failed += 1
-                            task.note("章节页面已改变或操作超时。")
-                        history.record(title, chapter["title"], outcome, reason=reason)
-                        task.current = ""
+                if width == 1:
+                    consume(task, client, page)
+                else:
+                    task.note(f"章节队列已启动，同时处理最多 {width} 章")
+                    concurrent_chapters(task, client, page, width, consume)
     except BaseException:
         history.finish("interrupted")
         raise
     history.finish("finished")
+    result = task.snapshot()
     task.note(
-        f"章节队列结束：已处理 {task.processed}，待处理 {task.pending}，跳过 {task.skipped}，失败 {task.failed}"
+        f"章节队列结束：已处理 {result['processed']}，待处理 {result['pending']}，跳过 {result['skipped']}，失败 {result['failed']}"
     )
+
+
+def run_chapter(task, client, page, key, chapter, bank, config, history):
+    opts = config["study"]
+    title = client.course(key)["title"]
+    before_media = task.media_finished
+    task.current = title + " · " + chapter["title"]
+    task.quiz = None
+    task.note("正在打开章节")
+    history.studying(title, chapter["title"], lane=task.id)
+    reason = None
+    try:
+        task.checkpoint()
+        opened = retry_locked(client, key, chapter, task, opts)
+        if (
+            task.mode == "quiet"
+            and opened["visited"]
+            and opts["work_redo_enabled"] == "false"
+        ):
+            task.note("学习通目录已标记本章完成")
+        elif page is None:
+            if study_in_script(client, key, opened, task, bank, config) is False:
+                raise Skipped()
+        else:
+            study_chapter(page, opened, task, bank, config)
+        outcome = "success"
+        task.processed += 1
+    except NeedsAttention as exc:
+        outcome = "pending"
+        reason = (
+            "本章已有音视频播完。" if task.media_finished > before_media else ""
+        ) + str(exc)
+        task.defer(
+            task.current,
+            reason,
+            chapter["url"],
+            course=key,
+            chapter=chapter["id"],
+        )
+    except CatalogError as exc:
+        if task.mode != "desktop" and exc.status in (401, 403):
+            outcome = "pending"
+            reason = str(exc)
+            task.defer(
+                task.current,
+                reason,
+                chapter["url"],
+                course=key,
+                chapter=chapter["id"],
+            )
+        else:
+            outcome = "failed"
+            task.failed += 1
+            task.note(str(exc))
+    except Skipped:
+        outcome = "skipped"
+        task.skipped += 1
+        task.note("已跳过当前章节")
+    except BrowserError:
+        if page is not None and page.is_closed():
+            raise
+        task.checkpoint()
+        outcome = "failed"
+        task.failed += 1
+        task.note("章节页面已改变或操作超时。")
+    history.record(title, chapter["title"], outcome, reason=reason, lane=task.id)
+    with task.condition:
+        task.current = ""
+        task.quiz = None
+        task.command = None
+
+
+def concurrent_chapters(task, client, page, width, consume):
+    """Browser lanes share an authenticated context and the Playwright owner thread."""
+    with task.condition:
+        task.checkpoint()
+        task.lanes = [Task(task.mode) for _ in range(width)]
+
+    def worker(lane, tab):
+        catalog = clone_catalog(client)
+        try:
+            consume(lane, catalog, tab)
+        finally:
+            catalog.http.close()
+            with lane.condition:
+                lane.current = ""
+                lane.state = "finished"
+                lane.quiz = None
+
+    if page is None:
+        from concurrent.futures import as_completed
+
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            futures = [pool.submit(worker, lane, None) for lane in task.lanes]
+            try:
+                for future in as_completed(futures):
+                    future.result()
+            except BaseException:
+                if task.state != "stopping":
+                    task.control("stop")
+                raise
+        return
+
+    from greenlet import getcurrent, greenlet
+
+    scheduler = getcurrent()
+
+    def yield_delay(lane, seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            lane.checkpoint()
+            if time.monotonic() >= deadline:
+                return
+            scheduler.switch()
+
+    tabs = [page] + [page.context.new_page() for _ in range(width - 1)]
+    fibers = []
+    for lane, tab in zip(task.lanes, tabs):
+        lane.delay = lambda seconds, lane=lane: yield_delay(lane, seconds)
+        fibers.append(greenlet(lambda lane=lane, tab=tab: worker(lane, tab)))
+    try:
+        while any(not fiber.dead for fiber in fibers):
+            task.checkpoint()
+            for fiber in fibers:
+                if not fiber.dead:
+                    fiber.switch()
+            time.sleep(0.05)
+    finally:
+        for fiber in fibers:
+            if not fiber.dead:
+                try:
+                    fiber.throw(Stopped)
+                except Stopped:
+                    pass
+        for tab in tabs[1:]:
+            tab.close()

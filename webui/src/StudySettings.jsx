@@ -17,6 +17,7 @@ const names = {
   mode: "学习模式",
   speed: "播放器提供的播放速度",
   jobs: "并行读取课程目录数",
+  chapter_workers: "同时学习的章节数",
   notopen_action: "未开放章节",
   retry_interval: "重试间隔（秒）",
   work_redo_enabled: "允许用原页面的重做按钮重做错题",
@@ -56,6 +57,7 @@ const names = {
 const nums = {
   speed: [1, 2, 0.25],
   jobs: [1, 8, 1],
+  chapter_workers: [1, 8, 1],
   retry_interval: [0, 60, 1],
   work_max_retries: [0, 10, 1],
   cover_rate: [0, 1, 0.05],
@@ -86,7 +88,8 @@ const secrets = new Set([
   "http_proxy",
   "tg_chat_id",
 ]);
-const banks = {
+export const banks = {
+  GitHubWeBan: "GitHub 安全微伴题库",
   TikuManual: "手动输入",
   TikuYanxi: "言溪题库",
   TikuGo: "GO 题库",
@@ -117,7 +120,7 @@ const choices = {
 const asOptions = (obj) =>
   Object.entries(obj).map(([value, label]) => ({ value, label }));
 
-export default function StudySettings({ profile, close, saved }) {
+export default function StudySettings({ profile, close, saved, course }) {
   const [cfg, set] = useState(profile.settings);
   const [changes, change] = useState({});
   const [error, setError] = useState(null),
@@ -148,7 +151,14 @@ export default function StudySettings({ profile, close, saved }) {
     setBusy(true);
     setError(null);
     try {
-      saved(await api("study/settings", changes));
+      saved(
+        await api(
+          course
+            ? "courses/" + course.key + "/quiz-settings"
+            : "study/settings",
+          changes,
+        ),
+      );
       close();
     } catch (e) {
       setError(e);
@@ -254,14 +264,37 @@ export default function StudySettings({ profile, close, saved }) {
   return (
     <Drawer
       open
-      title="学习设置"
+      title={course ? course.title + " · 题库与测验" : "学习设置"}
       onClose={close}
       size="large"
       footer={
         <div className="study-foot">
-          <Button disabled={busy} onClick={importCli}>
-            从 CLI 导入并保存
-          </Button>
+          {course ? (
+            <Button
+              disabled={busy || !profile.overridden}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  saved(
+                    await api("courses/" + course.key + "/quiz-settings", {
+                      inherit: true,
+                    }),
+                  );
+                  close();
+                } catch (e) {
+                  setError(e);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              恢复账号默认设置
+            </Button>
+          ) : (
+            <Button disabled={busy} onClick={importCli}>
+              从 CLI 导入并保存
+            </Button>
+          )}
           <Button onClick={close}>取消</Button>
           <Button loading={busy} type="primary" onClick={commit}>
             保存设置
@@ -281,6 +314,7 @@ export default function StudySettings({ profile, close, saved }) {
                 "media",
                 "quiz",
                 ...(cfg.study.mode !== "script" ? ["speed"] : []),
+                ...(cfg.study.mode !== "desktop" ? ["chapter_workers"] : []),
                 "jobs",
                 "notopen_action",
                 "retry_interval",
@@ -304,6 +338,18 @@ export default function StudySettings({ profile, close, saved }) {
                       onChange={(v) => update("tiku", "provider", v.join(","))}
                     />
                   </Form.Item>
+                  {pick.includes("GitHubWeBan") && (
+                    <p>
+                      安全微伴公开题库 · 本机匹配题干、题型和选项。
+                      <a
+                        href="https://github.com/hangone/WeBan/blob/e907e6150f374fddde44baed558c23c746f70891/answer/answer.json"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        查看数据来源
+                      </a>
+                    </p>
+                  )}
                   {providerFields
                     .filter(([list]) =>
                       pick.some((p) => list.split(" ").includes(p)),
@@ -316,11 +362,15 @@ export default function StudySettings({ profile, close, saved }) {
                     "true_list",
                     "false_list",
                   ])}
-                  <Alert
-                    type="info"
-                    showIcon
-                    title="配置外部题库后，查询时会把题目和选项发给所选服务。"
-                  />
+                  {pick.some(
+                    (p) => !["TikuManual", "GitHubWeBan"].includes(p),
+                  ) && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      title="配置外部题库后，查询时会把题目和选项发给所选服务。"
+                    />
+                  )}
                 </>
               ),
             },
@@ -349,7 +399,7 @@ export default function StudySettings({ profile, close, saved }) {
                 </>
               ),
             },
-          ]}
+          ].filter((item) => !course || item.key === "bank")}
         />
       </Form>
     </Drawer>

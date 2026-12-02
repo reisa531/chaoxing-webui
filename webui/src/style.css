@@ -712,3 +712,29 @@ h3 {
   color: var(--muted);
   text-align: left;
 }
+
+.study-course-row + .study-course-row,
+.study-lane {
+  border-top: 1px solid var(--line, #e5e7eb);
+  padding-top: 12px;
+}
+.course-quiz-summary,
+.lane-status {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px 12px;
+}
+.course-quiz-summary {
+  margin-left: 24px;
+}
+.study-lane {
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+.lane-status {
+  margin-block: 6px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
