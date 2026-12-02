@@ -9,6 +9,7 @@ const names = {
   interrupted: "已中断",
   success: "已处理",
   skipped: "已跳过",
+  pending: "待处理",
   failed: "失败",
 };
 const color = {
@@ -48,7 +49,9 @@ export default function Runs() {
     };
   }, [tick]);
   const active = runs?.find((r) => r.id === selected) || runs?.[0];
-  const ended = active ? active.success + active.failed + active.skipped : 0;
+  const ended = active
+    ? active.success + active.failed + active.skipped + (active.pending || 0)
+    : 0;
   return (
     <>
       <div className="page-title">
@@ -105,7 +108,12 @@ export default function Runs() {
               showInfo={false}
             />
             <div className="metrics">
-              {["success", "skipped", "failed"].map((k) => (
+              {[
+                "success",
+                "skipped",
+                "failed",
+                ...(active.pending ? ["pending"] : []),
+              ].map((k) => (
                 <div key={k}>
                   <span>{names[k]}</span>
                   <strong>{active[k]}</strong>
@@ -153,6 +161,7 @@ export default function Runs() {
                     <div>
                       <strong>{e.chapter}</strong>
                       <div className="muted">{e.course}</div>
+                      {e.reason && <div>{e.reason}</div>}
                     </div>
                   ),
                 },

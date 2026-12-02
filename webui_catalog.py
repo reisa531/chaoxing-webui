@@ -138,8 +138,7 @@ class Catalog:
             raise CatalogError("请在目录中选择已开放的章节。", 403)
         return c
 
-    def review(self, key, chapter):
-        c = self.course_for_open_chapter(key, chapter)
+    def cards(self, c, chapter, *, include_passed_work=False):
         params = {
             "clazzid": c["clazzId"],
             "courseid": c["courseId"],
@@ -149,39 +148,50 @@ class Catalog:
             "mooc2": 1,
             "v": "2025-0424-1038-3",
         }
-        questions = []
-        seen = set()
-        unavailable = 0
         for index in range(7):
             page = self.http.get(
                 PORTAL + "/mooc-ans/knowledge/cards", params={**params, "num": index}
             )
-            jobs, info = decode_course_card(page.text, include_passed_work=True)
+            jobs, info = decode_course_card(
+                page.text, include_passed_work=include_passed_work
+            )
             if info.get("notOpen"):
                 raise CatalogError("学习通尚未开放此章节。", 403)
+            yield jobs, info
+
+    def work_page(self, c, chapter, job, info):
+        job_id = str(job["jobid"])
+        args = {
+            "api": 1,
+            "workId": job_id.removeprefix("work-"),
+            "jobid": job_id,
+            "originJobId": job_id,
+            "needRedirect": "true",
+            "skipHeader": "true",
+            "knowledgeid": chapter,
+            "ktoken": info.get("ktoken", ""),
+            "cpi": c["cpi"],
+            "ut": "s",
+            "clazzId": c["clazzId"],
+            "type": "",
+            "enc": job["enc"],
+            "mooc2": 1,
+            "courseid": c["courseId"],
+        }
+        return self.http.get(PORTAL + "/mooc-ans/api/work", params=args)
+
+    def review(self, key, chapter):
+        c = self.course_for_open_chapter(key, chapter)
+        questions = []
+        seen = set()
+        unavailable = 0
+        for jobs, info in self.cards(c, chapter, include_passed_work=True):
             for job in jobs:
                 if job["type"] != "workid" or not job["jobid"] or job["jobid"] in seen:
                     continue
                 job_id = str(job["jobid"])
                 seen.add(job["jobid"])
-                args = {
-                    "api": 1,
-                    "workId": job_id.removeprefix("work-"),
-                    "jobid": job_id,
-                    "originJobId": job_id,
-                    "needRedirect": "true",
-                    "skipHeader": "true",
-                    "knowledgeid": chapter,
-                    "ktoken": info.get("ktoken", ""),
-                    "cpi": c["cpi"],
-                    "ut": "s",
-                    "clazzId": c["clazzId"],
-                    "type": "",
-                    "enc": job["enc"],
-                    "mooc2": 1,
-                    "courseid": c["courseId"],
-                }
-                page = self.http.get(PORTAL + "/mooc-ans/api/work", params=args)
+                page = self.work_page(c, chapter, job, info)
                 items = review_questions(page.text)
                 if not items:
                     unavailable += 1

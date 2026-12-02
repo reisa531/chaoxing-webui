@@ -1,8 +1,9 @@
-"""Run account-scoped foreground study sessions and expose cooperative controls."""
+"""Run account-scoped study sessions and expose cooperative controls."""
 
 import re
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Condition, Lock, Thread
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -11,8 +12,9 @@ from api.base import Chaoxing
 from api.process import pending_sign_activities
 from api.run_history import RunHistory
 from webui_browser import BrowserError, browser_cookies, sync_playwright
-from webui_catalog import Catalog, CatalogError
+from webui_catalog import HOME, Catalog, CatalogError
 from webui_quiz import QUESTIONS, action, has_feedback, perform_quiz
+from webui_script import study_in_script
 from webui_settings import answer_service, notify
 
 DONE = {"finished", "failed", "stopped"}
@@ -30,8 +32,15 @@ class Skipped(Exception):
     pass
 
 
+class NeedsAttention(Exception):
+    pass
+
+
 class Task:
-    def __init__(self):
+    def __init__(self, mode="desktop"):
+        self.mode = mode
+        self.pending = 0
+        self.pending_items = []
         self.condition = Condition()
         self.id = uuid4().hex
         self.state = "running"
@@ -46,6 +55,9 @@ class Task:
         with self.condition:
             return {
                 "id": self.id,
+                "mode": self.mode,
+                "pending": self.pending,
+                "pendingItems": list(self.pending_items),
                 "state": self.state,
                 "detail": self.detail,
                 "current": self.current,
@@ -97,14 +109,33 @@ class Task:
 
     def attend(self, message):
         self.checkpoint()
+        if self.mode != "desktop":
+            raise NeedsAttention(message)
         with self.condition:
             if self.state == "stopping":
                 raise Stopped()
+            if self.command == "skip":
+                self.command = None
+                raise Skipped()
             self.note(message)
             self.state = "waiting"
             while self.state == "waiting":
                 self.condition.wait()
         self.checkpoint()
+
+    def defer(self, title, reason, url, *, course=None, chapter=None):
+        with self.condition:
+            self.pending += int(chapter is not None)
+            self.pending_items.append(
+                {
+                    "title": title,
+                    "reason": reason,
+                    "url": url,
+                    "course": course,
+                    "chapter": chapter,
+                }
+            )
+            self.note(f"待处理：{title} · {reason}")
 
     def lookup(self, fn):
         result = Future()
@@ -164,7 +195,7 @@ class StudyManager:
             existing = self.tasks.get(catalog.owner)
             if existing and existing.snapshot()["state"] not in DONE:
                 raise CatalogError("当前账号已有学习任务。", 409)
-            task = Task()
+            task = Task(config["study"].get("mode", "quiet"))
             client = clone_catalog(catalog)
             self.tasks[catalog.owner] = task
 
@@ -192,7 +223,8 @@ class StudyManager:
                     task.state = state
                     task.current = ""
                 if (
-                    state in ("finished", "failed")
+                    task.mode == "desktop"
+                    and state in ("finished", "failed")
                     and config["notification"]["provider"]
                 ):
                     try:
@@ -229,6 +261,8 @@ def needs_attention(frames):
 def play_media(player, task, speed):
     task.media = player
     try:
+        if task.mode == "quiet":
+            player.evaluate("e=>{e.muted=true}")
         # Select the speed only when the native course player offers it.
         if float(speed) != 1:
             frame = player.element_handle().owner_frame()
@@ -246,12 +280,20 @@ def play_media(player, task, speed):
         if not player.evaluate("e=>e.ended"):
             player.evaluate("e=>{e.play().catch(()=>{});}")
             task.delay(0.4)
+        last_position = None
+        last_progress = time.monotonic()
         while not player.evaluate("e=>e.ended"):
             task.checkpoint()
+            if task.mode == "quiet":
+                position = player.evaluate("e=>e.currentTime")
+                if position != last_position:
+                    last_position, last_progress = position, time.monotonic()
+                elif time.monotonic() - last_progress > 60:
+                    raise NeedsAttention("播放器连续一分钟没有进度")
             if player.evaluate("e=>e.error!==null"):
                 raise CatalogError("课程播放器报告错误。")
             if player.evaluate("e=>e.paused && !e.ended"):
-                task.attend("播放器已暂停。请在课程窗口继续播放，再点继续。")
+                task.attend("官方播放器已暂停，需要手动播放。")
             task.delay(0.6)
         task.note("课程播放器已播放至结尾")
     finally:
@@ -271,7 +313,7 @@ def retry_locked(client, key, chapter, task, options):
             tries += 1
             task.delay(float(options["retry_interval"]))
         else:
-            task.attend("章节尚未开放。完成前置要求后可继续检查，也可以跳过。")
+            task.attend("章节尚未开放，需要先完成前置要求。")
         refreshed = client.contents(key)
         chapter = next((p for p in refreshed if p["id"] == chapter["id"]), None)
         if chapter is None:
@@ -305,7 +347,7 @@ def study_view(page, task, bank, config):
         or needs_attention(frames)
         or "passport" in (urlsplit(page.url).hostname or "")
     ):
-        task.attend("请在课程窗口完成登录或验证，然后继续。")
+        task.attend("课程页面要求本人登录或验证。")
         frames = platform_frames(page)
     handled = False
     for f in frames:
@@ -367,7 +409,7 @@ def study_view(page, task, bank, config):
         if any(has_feedback(f, PLATFORM_DONE) for f in frames if not f.is_detached()):
             task.note("平台显示本节任务点已完成")
         else:
-            task.attend("请在课程窗口阅读课件或处理当前内容，结束后点继续。")
+            task.attend("本章含需要本人阅读或操作的内容。")
             task.note("本人确认已处理当前内容")
 
 
@@ -385,7 +427,7 @@ def study_chapter(page, chapter, task, bank, config):
             task.delay(float(config["study"]["retry_interval"]))
             continue
         if response and response.status in (401, 403):
-            task.attend("学习通要求本人登录或验证。处理后点继续。")
+            task.attend("学习通要求本人登录或验证。")
         break
     task.delay(1)
     tabs = page.locator(
@@ -403,10 +445,39 @@ def study_chapter(page, chapter, task, bank, config):
             study_view(page, task, bank, config)
 
 
+@contextmanager
+def study_page(mode, client):
+    if mode == "script":
+        yield None
+        return
+    if sync_playwright is None:
+        raise CatalogError(
+            "请安装 requirements-webui.txt 及所选模式的播放器，或使用纯脚本模式。"
+        )
+    with sync_playwright() as pw:
+        if mode == "quiet":
+            try:
+                browser = pw.firefox.launch(
+                    headless=True, firefox_user_prefs={"media.volume_scale": "0.0"}
+                )
+            except BrowserError as exc:
+                raise CatalogError(
+                    "静默播放器启动失败，请运行 python -m playwright install firefox，或选择纯脚本模式。"
+                ) from exc
+        else:
+            browser = pw.chromium.launch(headless=False)
+        try:
+            context = browser.new_context()
+            context.add_cookies(browser_cookies(client.http.cookies))
+            page = context.new_page()
+            page.set_default_timeout(5000)
+            yield page
+        finally:
+            browser.close()
+
+
 def run(task, client, keys, config):
     opts = config["study"]
-    if sync_playwright is None:
-        raise CatalogError("请先安装 requirements-webui.txt 并安装 Chromium 浏览器。")
 
     def read_directory(key):
         isolated = clone_catalog(client)
@@ -425,10 +496,11 @@ def run(task, client, keys, config):
                 Chaoxing.get_activity_list(client.course(key), session=client.http)
             )
             if items:
-                task.attend(
-                    "请在学习通完成当前签到："
-                    + "、".join(str(i["name"]) for i in items)
-                )
+                message = "待本人签到：" + "、".join(str(i["name"]) for i in items)
+                if task.mode == "desktop":
+                    task.attend(message)
+                else:
+                    task.defer(client.course(key)["title"], message, HOME)
     bank = answer_service(config["tiku"]) if opts["quiz"] == "true" else None
     if bank and config["tiku"]["check_llm_connection"] == "true":
         for provider in getattr(bank, "providers", [bank]):
@@ -441,47 +513,76 @@ def run(task, client, keys, config):
     history = RunHistory(task.total, source="webui")
     try:
         if task.total:
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(headless=False)
-                try:
-                    ctx = browser.new_context()
-                    ctx.add_cookies(browser_cookies(client.http.cookies))
-                    page = ctx.new_page()
-                    page.set_default_timeout(5000)
-                    for key, points in directories:
-                        title = client.course(key)["title"]
-                        for chapter in points:
-                            task.current = title + " · " + chapter["title"]
-                            history.studying(title, chapter["title"])
-                            try:
-                                task.checkpoint()
-                                opened = retry_locked(client, key, chapter, task, opts)
+            with study_page(task.mode, client) as page:
+                for key, points in directories:
+                    title = client.course(key)["title"]
+                    for chapter in points:
+                        task.current = title + " · " + chapter["title"]
+                        history.studying(title, chapter["title"])
+                        reason = None
+                        try:
+                            task.checkpoint()
+                            opened = retry_locked(client, key, chapter, task, opts)
+                            if (
+                                task.mode == "quiet"
+                                and opened["visited"]
+                                and opts["work_redo_enabled"] == "false"
+                            ):
+                                task.note("学习通目录已标记本章完成")
+                            elif page is None:
+                                if (
+                                    study_in_script(
+                                        client, key, opened, task, bank, config
+                                    )
+                                    is False
+                                ):
+                                    raise Skipped()
+                            else:
                                 study_chapter(page, opened, task, bank, config)
-                                outcome = "success"
-                                task.processed += 1
-                            except Skipped:
-                                outcome = "skipped"
-                                task.skipped += 1
-                                task.note("已跳过当前章节")
-                            except (CatalogError, BrowserError) as exc:
-                                if page.is_closed():
-                                    raise
-                                task.checkpoint()
+                            outcome = "success"
+                            task.processed += 1
+                        except NeedsAttention as exc:
+                            outcome = "pending"
+                            reason = str(exc)
+                            task.defer(
+                                task.current,
+                                reason,
+                                chapter["url"],
+                                course=key,
+                                chapter=chapter["id"],
+                            )
+                        except CatalogError as exc:
+                            if task.mode != "desktop" and exc.status in (401, 403):
+                                outcome = "pending"
+                                reason = str(exc)
+                                task.defer(
+                                    task.current,
+                                    reason,
+                                    chapter["url"],
+                                    course=key,
+                                    chapter=chapter["id"],
+                                )
+                            else:
                                 outcome = "failed"
                                 task.failed += 1
-                                task.note(
-                                    str(exc)
-                                    if isinstance(exc, CatalogError)
-                                    else "章节页面已改变或操作超时。"
-                                )
-                            history.record(title, chapter["title"], outcome)
-                            task.current = ""
-                finally:
-                    browser.close()
+                                task.note(str(exc))
+                        except Skipped:
+                            outcome = "skipped"
+                            task.skipped += 1
+                            task.note("已跳过当前章节")
+                        except BrowserError:
+                            if page is not None and page.is_closed():
+                                raise
+                            task.checkpoint()
+                            outcome = "failed"
+                            task.failed += 1
+                            task.note("章节页面已改变或操作超时。")
+                        history.record(title, chapter["title"], outcome, reason=reason)
+                        task.current = ""
     except BaseException:
         history.finish("interrupted")
         raise
     history.finish("finished")
     task.note(
-        f"章节队列结束：已处理 {task.processed}，跳过 {task.skipped}，失败 {task.failed}"
+        f"章节队列结束：已处理 {task.processed}，待处理 {task.pending}，跳过 {task.skipped}，失败 {task.failed}"
     )

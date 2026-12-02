@@ -14,6 +14,7 @@ import {
 import { api, Problem } from "./shared";
 
 const names = {
+  mode: "学习模式",
   speed: "播放器提供的播放速度",
   jobs: "并行读取课程目录数",
   notopen_action: "未开放章节",
@@ -95,6 +96,11 @@ const banks = {
   SiliconFlow: "硅基流动",
 };
 const choices = {
+  mode: {
+    quiet: "静默后台（自动播放和测验）",
+    script: "纯脚本（无需浏览器进程）",
+    desktop: "桌面播放器（Chromium）",
+  },
   notopen_action: {
     ask: "等待我处理",
     retry: "重新读取三次后等待",
@@ -153,7 +159,10 @@ export default function StudySettings({ profile, close, saved }) {
   function field(section, key) {
     const v = cfg[section][key],
       id = section + "-" + key,
-      label = names[key];
+      label =
+        key === "media" && cfg.study.mode === "script"
+          ? "记录待播放音视频"
+          : names[key];
     const props = { id, "aria-label": label },
       put = (x) => update(section, key, x);
     let control;
@@ -268,15 +277,17 @@ export default function StudySettings({ profile, close, saved }) {
               key: "course",
               label: "课程",
               children: fields("study", [
+                "mode",
                 "media",
                 "quiz",
-                "speed",
+                ...(cfg.study.mode !== "script" ? ["speed"] : []),
                 "jobs",
                 "notopen_action",
                 "retry_interval",
                 "check_sign",
-                "work_redo_enabled",
-                "work_max_retries",
+                ...(cfg.study.mode !== "script"
+                  ? ["work_redo_enabled", "work_max_retries"]
+                  : []),
               ]),
             },
             {
@@ -318,7 +329,7 @@ export default function StudySettings({ profile, close, saved }) {
               label: "通知",
               children: (
                 <>
-                  <Form.Item label="任务结束或出错时通知">
+                  <Form.Item label="桌面播放器任务结束或出错时通知">
                     <Select
                       aria-label="通知服务"
                       value={cfg.notification.provider}

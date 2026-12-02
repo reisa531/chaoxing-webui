@@ -25,6 +25,7 @@ SECRETS = {
     "tg_chat_id",
 }
 STUDY = {
+    "mode": "quiet",
     "speed": "1",
     "jobs": "1",
     "notopen_action": "ask",
@@ -142,6 +143,8 @@ def validate(cfg):
         raise CatalogError("请选择列表中的服务。", 400)
     if cfg["study"]["notopen_action"] not in ("ask", "retry", "continue"):
         raise CatalogError("未开放章节的处理方式无效。", 400)
+    if cfg["study"]["mode"] not in ("quiet", "script", "desktop"):
+        raise CatalogError("请选择列表中的学习模式。", 400)
     for section, key in (
         ("notification", "url"),
         ("tiku", "url"),

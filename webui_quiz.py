@@ -135,7 +135,7 @@ def has_feedback(frame, pattern):
 
 def perform_quiz(frame, task, bank, fields, previous=None):
     if not bank:
-        task.attend("请在课程窗口手动作答，再继续检查。")
+        task.attend("本章测验需要手动作答。")
         return "manual"
     nodes = frame.locator(QUESTIONS).all()
     parsed = [question_data(node) for node in nodes]
@@ -151,7 +151,7 @@ def perform_quiz(frame, task, bank, fields, previous=None):
     signature = tuple(str(value or "") for value in answers)
     if previous is not None:
         if signature in previous:
-            task.attend("重做查询得到相同答案，请核对原题后再继续。")
+            task.attend("重做查询得到相同答案，需要核对原题。")
             return "manual"
         previous.add(signature)
     matched = 0
@@ -161,7 +161,7 @@ def perform_quiz(frame, task, bank, fields, previous=None):
             matched += 1
     if matched < len(nodes) and "TikuManual" in fields.get("provider", "").split(","):
         task.attend(
-            f"题库已填写 {matched}/{len(nodes)} 题，请在原页面完成其余题目后继续。"
+            f"题库已填写 {matched}/{len(nodes)} 题，其余题目需要手动作答。"
         )
         return "manual"
     ratio = matched / len(nodes) if nodes else 0
@@ -177,7 +177,7 @@ def perform_quiz(frame, task, bank, fields, previous=None):
     )
     task.note(f"题库已填写 {matched}/{len(nodes)} 题")
     if not button or not matched:
-        task.attend("请在课程窗口核对当前题目并完成操作。")
+        task.attend("当前题目需要在官方章节核对。")
         return "manual"
     task.checkpoint()
     expected = re.compile(
@@ -212,5 +212,5 @@ def perform_quiz(frame, task, bank, fields, previous=None):
             task.delay(0.2)
     finally:
         page.remove_listener("dialog", handle_dialog)
-    task.attend("页面尚未显示" + verb + "成功，请在课程窗口核对。")
+    task.attend("页面尚未显示" + verb + "成功，需要在官方章节核对。")
     return "manual"

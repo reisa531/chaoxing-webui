@@ -8,7 +8,7 @@ Use Python 3.13+, Node.js 22.12+ and npm. From the repository root, activate you
 
 ```bash
 python -m pip install -r requirements.txt -r requirements-webui.txt
-python -m playwright install chromium
+python -m playwright install firefox chromium
 npm --prefix webui ci
 npm --prefix webui run build
 python webui_server.py
@@ -18,7 +18,17 @@ Open [the local workspace](http://127.0.0.1:8765). The server listens on the loo
 
 After connecting, use **学习通官网** or **打开学习通** to open the portal with your current account. The chapter’s open icon and **查看原题** take you directly to that chapter. These actions open tabs in a dedicated Chromium window on the local desktop. Disconnecting from the WebUI closes that window.
 
-Open **学习任务**, select courses and configure **学习设置** before starting. Use **从 CLI 导入并保存** to reuse course, provider and notification settings from the local `config.ini`. A visible Chromium window on the host opens one chapter at a time. The queue waits for native audio and video playback to end. For chapter quizzes it can fill answers from ordered providers, save drafts or submit when the matched-answer ratio reaches your selected threshold. The UI reports a save or submission after the course page acknowledges it. Reading, attendance and identity checks wait for the student. Pause, resume, skip or stop from the task panel.
+Open **学习任务**, select your courses and choose a mode in **学习设置**.
+
+| Mode | How it runs |
+| --- | --- |
+| **静默后台** (default) | The script starts muted, headless Firefox for the course player and quizzes. Manual items go to **待处理事项** and the queue moves on. |
+| **纯脚本** | Python processes supported editable chapter quizzes over HTTP. Media and steps that require the official page go to **待处理事项**. This mode runs without Playwright or a browser process. |
+| **桌面播放器** | A visible Chromium window opens the course player. The queue waits when you need to read, answer or verify your identity. |
+
+For a script-only installation, install `requirements.txt` and skip the Playwright install commands. Firefox is required for **静默后台**. Chromium is required for **桌面播放器** and for opening official links with the connected WebUI account. In **待处理事项**, click a chapter title to use your current browser or **用 WebUI 账号打开** to use your connected account in Chromium.
+
+The two background modes keep results in the WebUI and suppress external notifications. You can close the WebUI tab while the local service runs. Use **从 CLI 导入并保存** to import provider and course settings. Quizzes can save drafts or submit according to your answer coverage threshold. Pause, resume, skip or stop a queue from the task panel.
 
 Local practice supports bulk input and question-bank suggestions. Account-specific settings and service credentials are stored under `saves/webui-settings/`, with owner-only file permissions on POSIX. External question banks receive the questions and options when queried.
 

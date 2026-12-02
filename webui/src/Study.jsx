@@ -87,13 +87,22 @@ export default function Study({ account, initialCourse }) {
   const matches = account.courses.filter((c) =>
     (c.title + " " + c.teacher).includes(query.trim()),
   );
-  const done = job ? job.processed + job.skipped + job.failed : 0;
+  const mode = active ? job.mode : profile?.settings.study.mode;
+  const done = job
+    ? job.processed + job.skipped + job.failed + (job.pending || 0)
+    : 0;
   return (
     <>
       <div className="page-title">
         <div>
           <h1>学习任务</h1>
-          <p>选择课程，在本机课程窗口中播放和作答。</p>
+          <p>
+            {mode === "desktop"
+              ? "桌面播放器 · 在独立窗口播放和作答。"
+              : mode === "script"
+                ? "纯脚本 · 直接处理章节测验，需要播放器的内容列入待处理。"
+                : "静默后台 · 静音播放和作答，需要本人操作的章节列入待处理。"}
+          </p>
         </div>
         <Button
           icon={<SettingOutlined />}
@@ -199,6 +208,7 @@ export default function Study({ account, initialCourse }) {
                         <p>
                           已处理 {job.processed} · 跳过 {job.skipped} · 失败{" "}
                           {job.failed}
+                          {job.pending > 0 && ` · 待处理 ${job.pending}`}
                         </p>
                         {job.detail && (
                           <Alert
@@ -206,6 +216,37 @@ export default function Study({ account, initialCourse }) {
                             type={job.state === "waiting" ? "warning" : "info"}
                             title={job.detail}
                           />
+                        )}
+                        {!!job.pendingItems?.length && (
+                          <details>
+                            <summary>
+                              待处理事项（{job.pendingItems.length}）
+                            </summary>
+                            <ul>
+                              {job.pendingItems.map((item, index) => (
+                                <li key={index}>
+                                  <a
+                                    href={item.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    {item.title}
+                                  </a>{" "}
+                                  · {item.reason}
+                                  <OfficialButton
+                                    size="small"
+                                    type="link"
+                                    owner={account.owner}
+                                    course={item.course}
+                                    chapter={item.chapter}
+                                    loadDirectory
+                                  >
+                                    用 WebUI 账号打开
+                                  </OfficialButton>
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
                         )}
                         <ul className="study-events">
                           {job.events
@@ -276,7 +317,7 @@ export default function Study({ account, initialCourse }) {
                   <div className="study-onsite">
                     <h3>阅读、签到与验证</h3>
                     <p>
-                      阅读文档与课件时，队列会停在原页面。签到检查会列出正在进行的活动，位置、手势和验证码由本人完成。
+                      后台任务会继续处理下一章。需要本人操作的内容可在「待处理事项」里打开；链接使用当前浏览器的学习通账号。
                     </p>
                     <h3>学习时长与访问次数</h3>
                     <p>

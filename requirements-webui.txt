@@ -1,2 +1,2 @@
-# Additional dependency for the visible study browser
+# Optional for background playback, the desktop player and signed-in official links
 playwright>=1.56,<2

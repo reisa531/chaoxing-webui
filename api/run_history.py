@@ -31,6 +31,7 @@ class RunHistory:
             "success": 0,
             "failed": 0,
             "skipped": 0,
+            "pending": 0,
             "active": {},
             "events": [],
         }
@@ -61,7 +62,7 @@ class RunHistory:
             self.state["active"].pop(str(get_ident()), None)
             self.write()
 
-    def record(self, course, chapter, outcome):
+    def record(self, course, chapter, outcome, *, reason=None):
         with self.lock:
             self.state["active"].pop(str(get_ident()), None)
             self.state[outcome] += 1
@@ -71,6 +72,7 @@ class RunHistory:
                     "course": course,
                     "chapter": chapter,
                     "outcome": outcome,
+                    **({"reason": reason} if reason else {}),
                 }
             )
             self.state["events"] = self.state["events"][-100:]

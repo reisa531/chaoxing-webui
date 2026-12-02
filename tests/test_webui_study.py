@@ -91,6 +91,7 @@ class TaskAPITest(unittest.TestCase):
         self.assertNotIn("add_learning_count", imported["settings"]["study"])
 
     def test_control_and_session_isolation(self):
+        self.post("study/settings", {"study": {"mode": "desktop"}})
         self.assertEqual(self.post("study", {"courses": ["unowned"]}).status_code, 400)
         response = self.post("study", {"courses": ["12-21"]})
         self.assertEqual(response.status_code, 201)

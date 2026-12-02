@@ -1,7 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Alert, App as AntApp, Button } from "antd";
 
-export function OfficialButton({ owner, course, chapter, children, ...props }) {
+export function OfficialButton({
+  owner,
+  course,
+  chapter,
+  loadDirectory,
+  children,
+  ...props
+}) {
   const { message } = AntApp.useApp();
   const [opening, setOpening] = useState(false);
   async function open() {
@@ -11,6 +18,8 @@ export function OfficialButton({ owner, course, chapter, children, ...props }) {
         ? "official"
         : `courses/${encodeURIComponent(course)}/chapters/${encodeURIComponent(chapter)}/official`;
     try {
+      if (loadDirectory && chapter != null)
+        await api(`courses/${encodeURIComponent(course)}/chapters`);
       await api(path, { owner });
       message.success("已在本机学习通窗口打开");
     } catch (error) {
