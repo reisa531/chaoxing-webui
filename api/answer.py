@@ -648,7 +648,6 @@ class TikuYanxi(Tiku):
                     # 'type':q_info['type'], #修复478题目类型与答案类型不符（不想写后处理了）
                     # 没用，就算有type和options，言溪题库还是可能返回类型不符，问了客服，type仅用于收集
                 },
-                verify=False,
                 timeout=self._timeout
             )
         except requests.exceptions.RequestException as e:
@@ -927,7 +926,7 @@ class TikuLike(Tiku):
 
         # 检查该token是否有余额
         if self._balance.get(token, 0) <= 0:
-            logger.error(f'{self.name}当前Token查询次数不足: ...{token[-5:]}')
+            logger.error(f'{self.name}当前 Token 查询次数不足')
             # 尝试选择其他有余额的token
             available_tokens = [t for t in self._tokens if self._balance.get(t, 0) > 0]
             if available_tokens:
@@ -945,10 +944,10 @@ class TikuLike(Tiku):
             try_times += 1
             if ans:  # 如果查询成功，减少余额
                 self._balance[token] -= 1
-                logger.info(f'使用Token ...{token[-5:]} 查询成功，剩余次数: {self._balance[token]}')
+                logger.info(f'题库查询成功，剩余次数: {self._balance[token]}')
                 break
             elif try_times < self._retry_times:
-                logger.warning(f'使用Token ...{token[-5:]} 查询失败，进行第 {try_times + 1} 次重试...')
+                logger.warning(f'题库查询失败，进行第 {try_times + 1} 次重试...')
 
         # 10次查询后更新余额
         self._count = (self._count + 1) % 10
@@ -995,7 +994,6 @@ class TikuLike(Tiku):
                 self.query_api,
                 json=request_data,
                 headers=temp_headers,
-                verify=False,
                 timeout=self._timeout  # 添加超时设置
             )
         except requests.exceptions.Timeout:
@@ -1145,7 +1143,6 @@ class TikuLike(Tiku):
             res = requests.get(
                 self.balance_api,
                 headers=temp_headers,
-                verify=False,
                 timeout=self._timeout
             )
             if res.status_code == 200:
@@ -1175,7 +1172,7 @@ class TikuLike(Tiku):
             balance = self.get_api_balance(token)
             self._balance[token] = balance
             logger.info(
-                f"当前LIKE知识库Token: ...{token[-5:]} 的剩余查询次数为: {balance} (仅供参考, 实际次数以查询结果为准)")
+                f"当前 LIKE 知识库的剩余查询次数为: {balance} (仅供参考, 实际次数以查询结果为准)")
 
     def load_tokens(self) -> None:
         tokens_str = self._conf.get('tokens')
@@ -1193,10 +1190,10 @@ class TikuLike(Tiku):
 
     def load_config(self) -> None:
         # 从配置中获取参数，提供默认值
-        self._search = self._conf.get('likeapi_search', False)
+        self._search = str(self._conf.get("likeapi_search", False)).lower() == "true"
         self._model = self._conf.get('likeapi_model', None)
-        self._vision = self._conf.get('likeapi_vision', True)
-        self._retry = self._conf.get("likeapi_retry", True)
+        self._vision = str(self._conf.get("likeapi_vision", True)).lower() == "true"
+        self._retry = str(self._conf.get("likeapi_retry", True)).lower() == "true"
         self._retry_times = int(self._conf.get("likeapi_retry_times", 3))
 
     def _init_tiku(self) -> None:
@@ -1238,7 +1235,6 @@ class TikuAdapter(Tiku):
                 'options': [sub(r'^[A-Za-z]\.?、?\s?', '', option) for option in options.split('\n')],
                 'type': type
             },
-            verify=False
         )
         if res.status_code == 200:
             res_json = res.json()

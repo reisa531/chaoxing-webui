@@ -1,0 +1,201 @@
+"""Account-scoped preferences for the local study workspace."""
+
+import configparser
+import json
+import os
+import tempfile
+from pathlib import Path
+from threading import RLock
+from urllib.parse import urlparse
+
+from api.answer import PROVIDER_REGISTRY, Tiku
+from api.notification import NotificationFactory
+from webui_catalog import CatalogError
+
+PROFILES = Path("saves/webui-settings")
+TEMPLATE = Path(__file__).with_name("config_template.ini")
+LOCK = RLock()
+SECRETS = {
+    "tokens",
+    "key",
+    "siliconflow_key",
+    "go_authorization",
+    "url",
+    "http_proxy",
+    "tg_chat_id",
+}
+STUDY = {
+    "speed": "1",
+    "jobs": "1",
+    "notopen_action": "ask",
+    "retry_interval": "1",
+    "work_redo_enabled": "false",
+    "work_max_retries": "1",
+    "check_sign": "false",
+    "media": "true",
+    "quiz": "true",
+}
+NUMBERS = {
+    "speed": (1, 2),
+    "jobs": (1, 8),
+    "retry_interval": (0, 60),
+    "work_max_retries": (0, 10),
+    "cover_rate": (0, 1),
+    "delay": (0, 60),
+    "min_interval_seconds": (0, 120),
+    "go_min_interval": (0, 60),
+    "go_retry_times": (0, 10),
+    "go_retry_backoff": (1, 10),
+    "likeapi_retry_times": (0, 10),
+}
+INTEGERS = {
+    "jobs",
+    "work_max_retries",
+    "min_interval_seconds",
+    "go_retry_times",
+    "likeapi_retry_times",
+}
+NOTICES = {"", "Qmsg", "Bark", "Telegram", "ServerChan"}
+
+
+def defaults():
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(TEMPLATE, encoding="utf8")
+    bank = dict(ini["tiku"])
+    bank["provider"] = "TikuManual"
+    return {
+        "study": dict(STUDY),
+        "tiku": bank,
+        "notification": {"provider": "", "url": "", "tg_chat_id": ""},
+    }
+
+
+def load(owner, folder=PROFILES):
+    value = defaults()
+    path = folder / (owner + ".json")
+    if path.exists():
+        for section, fields in json.loads(path.read_text(encoding="utf8")).items():
+            value[section].update(fields)
+    return value
+
+
+def public(value):
+    masked = {s: dict(v) for s, v in value.items()}
+    saved = []
+    for section, fields in masked.items():
+        for key in fields.keys() & SECRETS:
+            if fields[key]:
+                saved.append(section + "." + key)
+            fields[key] = ""
+    return {"settings": masked, "saved": saved}
+
+
+def save(owner, patch, folder=PROFILES):
+    with LOCK:
+        cfg = load(owner, folder)
+        if not isinstance(patch, dict):
+            raise CatalogError("设置格式错误。", 400)
+        for section, fields in patch.items():
+            if section not in cfg or not isinstance(fields, dict):
+                raise CatalogError("未知设置分组。", 400)
+            for key, value in fields.items():
+                if (
+                    key not in cfg[section]
+                    or not isinstance(value, str)
+                    or len(value) > 4096
+                ):
+                    raise CatalogError("设置字段无效。", 400)
+                cfg[section][key] = value.strip()
+        validate(cfg)
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf8", dir=folder, delete=False
+        ) as f:
+            try:
+                json.dump(cfg, f, ensure_ascii=False)
+                f.close()
+                os.replace(f.name, folder / (owner + ".json"))
+            finally:
+                Path(f.name).unlink(missing_ok=True)
+        return public(cfg)
+
+
+def validate(cfg):
+    base = defaults()
+    for section, fields in cfg.items():
+        for k, v in fields.items():
+            if base[section].get(k) in ("true", "false") and v not in ("true", "false"):
+                raise CatalogError(f"{k} 请选择开或关。", 400)
+            if k in NUMBERS:
+                try:
+                    n = int(v) if k in INTEGERS else float(v)
+                except ValueError:
+                    n = float("nan")
+                low, high = NUMBERS[k]
+                if not low <= n <= high:
+                    raise CatalogError(f"{k} 的有效范围为 {low} 到 {high}。", 400)
+    providers = [v.strip() for v in cfg["tiku"]["provider"].split(",") if v.strip()]
+    if (
+        any(v not in PROVIDER_REGISTRY for v in providers)
+        or cfg["notification"]["provider"] not in NOTICES
+    ):
+        raise CatalogError("请选择列表中的服务。", 400)
+    if cfg["study"]["notopen_action"] not in ("ask", "retry", "continue"):
+        raise CatalogError("未开放章节的处理方式无效。", 400)
+    for section, key in (
+        ("notification", "url"),
+        ("tiku", "url"),
+        ("tiku", "endpoint"),
+        ("tiku", "siliconflow_endpoint"),
+    ):
+        url = cfg[section][key]
+        if url and (
+            urlparse(url).scheme not in ("http", "https") or not urlparse(url).hostname
+        ):
+            raise CatalogError(f"{key} 需要完整的 HTTP 地址。", 400)
+
+
+def answer_service(fields):
+    conf = dict(fields)
+    providers = [
+        p.strip()
+        for p in conf["provider"].split(",")
+        if p.strip() and p.strip() != "TikuManual"
+    ]
+    if not providers:
+        return None
+    conf["provider"] = ",".join(providers)
+    service = Tiku.get_tiku_from_config(conf)
+    service.init_tiku()
+    if service.DISABLE:
+        raise CatalogError("题库未能初始化，请检查服务地址和密钥。", 400)
+    return service
+
+
+def notify(fields, message):
+    if fields["provider"]:
+        service = NotificationFactory.create_service(fields)
+        service.send(message)
+
+
+def import_cli(owner, folder=PROFILES, source=Path("config.ini")):
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        if not parser.read(source, encoding="utf8"):
+            raise CatalogError("本机没有 config.ini。", 404)
+    except configparser.Error as exc:
+        raise CatalogError("命令行配置文件格式无效。", 400) from exc
+    supported = defaults()
+    patch = {}
+    for section, original in (
+        ("study", "common"),
+        ("tiku", "tiku"),
+        ("notification", "notification"),
+    ):
+        if parser.has_section(original):
+            patch[section] = {
+                k: v for k, v in parser[original].items() if k in supported[section]
+            }
+    if parser.has_option("common", "auto_sign"):
+        patch["study"]["check_sign"] = parser["common"]["auto_sign"]
+    return save(owner, patch, folder)

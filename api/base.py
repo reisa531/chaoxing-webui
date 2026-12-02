@@ -525,11 +525,12 @@ class Chaoxing:
             course_list += decode_course_list(_resp.text)
         return course_list
 
-    def get_activity_list(self, course: dict) -> list[dict]:
-        s = SessionManager.get_session()
+    @staticmethod
+    def get_activity_list(course: dict, *, session=None) -> list[dict]:
+        s = session if session is not None else SessionManager.get_session()
         url = "https://mobilelearn.chaoxing.com/v2/apis/active/student/activelist"
         params = {
-            "fid": self.get_fid(),
+            "fid": s.cookies.get("fid", 1024),
             "courseId": course["courseId"],
             "classId": course["clazzId"],
             "showNotStartedActive": 0,

@@ -9,9 +9,11 @@ import {
   HistoryOutlined,
   LogoutOutlined,
   ReadOutlined,
+  PlayCircleOutlined,
 } from "@ant-design/icons";
 import { api, Problem } from "./shared";
 const Library = lazy(() => import("./Library"));
+const Study = lazy(() => import("./Study"));
 const Runs = lazy(() => import("./Runs"));
 import "antd/dist/reset.css";
 import "./style.css";
@@ -138,7 +140,25 @@ function Connect({ initial, onConnected }) {
 }
 
 function App() {
-  const [tab, setTab] = useState("courses");
+  const readTab = () =>
+    ["study", "runs"].includes(window.location.hash.slice(1))
+      ? window.location.hash.slice(1)
+      : "courses";
+  const [tab, setTab] = useState(readTab);
+  const [queuedCourse, setQueuedCourse] = useState(null);
+  useEffect(() => {
+    const update = () => setTab(readTab());
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  function navigate(next) {
+    window.location.hash = next;
+    setTab(next);
+  }
+  function queueCourse(course) {
+    setQueuedCourse(course.key);
+    navigate("study");
+  }
   const [current, setCurrent] = useState(null);
   const [error, setError] = useState(null);
   async function status() {
@@ -175,13 +195,14 @@ function App() {
         <nav aria-label="主导航">
           {[
             ["courses", "课程目录", <BookOutlined />],
+            ["study", "学习任务", <PlayCircleOutlined />],
             ["runs", "运行记录", <HistoryOutlined />],
           ].map(([id, label, icon]) => (
             <button
               key={id}
               className={tab === id ? "active" : ""}
               aria-current={tab === id ? "page" : undefined}
-              onClick={() => setTab(id)}
+              onClick={() => navigate(id)}
             >
               {icon}
               {label}
@@ -216,12 +237,19 @@ function App() {
             <Runs />
           ) : !current ? (
             !error && <Spin aria-label="读取登录状态" />
+          ) : current.connected && tab === "study" ? (
+            <Study
+              key={current.owner}
+              account={current}
+              initialCourse={queuedCourse}
+            />
           ) : current.connected ? (
             <Library
               key={current.owner}
               account={current}
               update={setCurrent}
               reconnect={status}
+              queueCourse={queueCourse}
             />
           ) : (
             <Connect initial={current} onConnected={setCurrent} />
@@ -242,7 +270,11 @@ function App() {
 }
 
 createRoot(document.getElementById("root")).render(
-  <ConfigProvider locale={zhCN} theme={theme}>
+  <ConfigProvider
+    locale={zhCN}
+    theme={theme}
+    button={{ autoInsertSpace: false }}
+  >
     <App />
   </ConfigProvider>,
 );

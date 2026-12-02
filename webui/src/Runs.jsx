@@ -54,7 +54,7 @@ export default function Runs() {
       <div className="page-title">
         <div>
           <h1>运行记录</h1>
-          <p>本机命令行的章节处理进度，每 4 秒刷新。</p>
+          <p>本机网页任务与命令行的章节处理进度，每 4 秒刷新。</p>
         </div>
         <Button icon={<ReloadOutlined />} onClick={() => retry(tick + 1)}>
           刷新记录
@@ -66,7 +66,7 @@ export default function Runs() {
         <div className="panel runs-empty">
           <HistoryOutlined />
           <h2>暂无运行记录</h2>
-          <p>命令行下次开始处理章节后，进度和结果会出现在这里。</p>
+          <p>开始学习任务后，可以在这里查看进度和结果。</p>
         </div>
       )}
       {active && (
@@ -79,7 +79,12 @@ export default function Runs() {
                 key={r.id}
                 onClick={() => select(r.id)}
               >
-                <span>{timestamp(r.started)}</span>
+                <span>
+                  {timestamp(r.started)}
+                  <small className="run-origin">
+                    {r.source === "webui" ? "网页任务" : "命令行"}
+                  </small>
+                </span>
                 <Tag color={color[r.status]}>{names[r.status]}</Tag>
               </button>
             ))}

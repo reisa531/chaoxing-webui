@@ -47,6 +47,83 @@ function Review({ course, chapter, owner, close }) {
   const [answers, save, failed] = useSaved(
     "cx:practice:" + owner + ":" + course.key + ":" + chapter.id,
   );
+  const prefs = useLoad(
+    (signal) => api("study/settings", undefined, signal),
+    [],
+  );
+  const [bulk, setBulk] = useState("");
+  const [manualOpen, showManual] = useState(null);
+  const [bankBusy, bankLoading] = useState(false);
+  const [note, say] = useState("");
+  const [lookupError, lookupFailed] = useState(null);
+  async function suggest() {
+    bankLoading(true);
+    lookupFailed(null);
+    try {
+      const out = await api(
+        "courses/" + course.key + "/chapters/" + chapter.id + "/suggestions",
+        {},
+      );
+      let count = 0;
+      save((current) => {
+        const next = { ...current };
+        for (const [id, value] of Object.entries(out.answers))
+          if (!next[id]?.length) {
+            next[id] = value;
+            count++;
+          }
+        return next;
+      });
+      say("题库填入 " + count + " / " + out.total + " 题");
+    } catch (e) {
+      lookupFailed(e);
+    } finally {
+      bankLoading(false);
+    }
+  }
+  function applyBulk() {
+    const separator = prefs.data?.settings.tiku.manual_mode_separator || ";";
+    const parts = bulk.split(
+      separator === "newline" || separator === "\\n"
+        ? /\r?\n/
+        : separator === "space"
+          ? /\s+/
+          : separator,
+    );
+    const next = { ...answers };
+    let used = 0;
+    for (const [i, q] of (result.data?.questions || []).entries()) {
+      const val = parts[i]?.trim();
+      if (!val) continue;
+      const options = q.options.length
+        ? q.options
+        : q.type === "judgement"
+          ? ["正确", "错误"]
+          : [];
+      if (options.length) {
+        const selections =
+          q.type === "multiple" && /^[a-z]+$/i.test(val)
+            ? val.split("")
+            : val.split("|");
+        const chosen = selections.map(
+          (s) =>
+            options.find((v) => v === s.trim()) ??
+            (/^[a-z]$/i.test(s.trim())
+              ? options[s.trim().toUpperCase().charCodeAt(0) - 65]
+              : undefined),
+        );
+        if (
+          chosen.includes(undefined) ||
+          (q.type !== "multiple" && chosen.length !== 1)
+        )
+          continue;
+        next[q.id] = q.type === "multiple" ? chosen : chosen[0];
+      } else next[q.id] = val;
+      used++;
+    }
+    save(next);
+    say("批量填入 " + used + " 题");
+  }
   return (
     <Modal
       open
@@ -62,6 +139,46 @@ function Review({ course, chapter, owner, close }) {
         </a>
       </div>
       <p className="muted">练习答案仅保存在这个浏览器。</p>
+      {!!result.data?.questions.length && (
+        <>
+          <div className="practice-tools">
+            <Button loading={bankBusy} onClick={suggest}>
+              题库自动填写
+            </Button>
+            <Button
+              onClick={() =>
+                showManual(
+                  !(
+                    manualOpen ??
+                    prefs.data?.settings.tiku.manual_mode_default === "batch"
+                  ),
+                )
+              }
+            >
+              批量输入
+            </Button>
+          </div>
+          {(manualOpen ??
+            prefs.data?.settings.tiku.manual_mode_default === "batch") && (
+            <div className="practice-bulk">
+              <Input.TextArea
+                aria-label="批量练习答案"
+                placeholder={
+                  "按题号顺序输入，分隔符：" +
+                  (prefs.data?.settings.tiku.manual_mode_separator || ";")
+                }
+                value={bulk}
+                onChange={(e) => setBulk(e.target.value)}
+              />
+              <Button disabled={!bulk.trim()} onClick={applyBulk}>
+                填入练习
+              </Button>
+            </div>
+          )}
+          {note && <p role="status">{note}</p>}
+          <Problem error={lookupError} />
+        </>
+      )}
       {result.loading && <Spin aria-label="读取章节测验" />}
       <Problem error={result.error} />
       {result.error && (
@@ -120,7 +237,15 @@ function Review({ course, chapter, owner, close }) {
   );
 }
 
-function Contents({ course, owner, group, edit, back, reconnect }) {
+function Contents({
+  course,
+  owner,
+  group,
+  edit,
+  back,
+  reconnect,
+  queueCourse,
+}) {
   const [revision, reload] = useState(0);
   const [chapter, setChapter] = useState(null);
   const result = useLoad(
@@ -143,12 +268,15 @@ function Contents({ course, owner, group, edit, back, reconnect }) {
           <h2>{course.title}</h2>
           <p>{course.teacher}</p>
         </div>
-        <Button
-          title="管理收藏"
-          aria-label="管理收藏"
-          icon={group ? <StarFilled /> : <StarOutlined />}
-          onClick={edit}
-        />
+        <div className="practice-tools">
+          <Button onClick={() => queueCourse(course)}>学习本课</Button>
+          <Button
+            title="管理收藏"
+            aria-label="管理收藏"
+            icon={group ? <StarFilled /> : <StarOutlined />}
+            onClick={edit}
+          />
+        </div>
       </div>
       {course.description && (
         <p className="description">{course.description}</p>
@@ -215,7 +343,7 @@ function Contents({ course, owner, group, edit, back, reconnect }) {
   );
 }
 
-export default function Library({ account, update, reconnect }) {
+export default function Library({ account, update, reconnect, queueCourse }) {
   const [query, search] = useState("");
   const [version, setVersion] = useState(0);
   const [view, setView] = useState("全部课程");
@@ -358,6 +486,7 @@ export default function Library({ account, update, reconnect }) {
             edit={() => edit(course)}
             back={() => select(null)}
             reconnect={reconnect}
+            queueCourse={queueCourse}
           />
         ) : (
           <section className="panel detail empty-detail">

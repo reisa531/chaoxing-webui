@@ -1,13 +1,14 @@
 # Chaoxing WebUI
 
-Browse your Chaoxing courses and chapters in a local Ant Design workspace. Sign in with your phone and password or connect an existing CLI session. Organize courses into named collections and practice chapter quizzes with answers saved in your browser. Use the chapter link to open the original page for images or formal submissions.
+Browse your Chaoxing courses and chapters in a local Ant Design workspace. Sign in with your phone and password or connect an existing CLI session. Organize courses into named collections and practice chapter quizzes with answers saved in your browser. Open a chapter in its original page to view images and course materials.
 
 ## Run locally
 
 Use Python 3.13+, Node.js 22.12+ and npm. From the repository root, activate your Python virtual environment and run the following commands.
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt -r requirements-webui.txt
+python -m playwright install chromium
 npm --prefix webui ci
 npm --prefix webui run build
 python webui_server.py
@@ -15,7 +16,11 @@ python webui_server.py
 
 Open [the local workspace](http://127.0.0.1:8765). The server listens on the loopback interface. Browser sessions stay in server memory. The **本机登录状态** option reads the CLI’s local `cookies.txt` when you select **连接并读取课程**.
 
-Open **运行记录** to follow chapter processing by the CLI on this machine. Running `main.py` from this fork records progress in `saves/webui-runs/`. The page refreshes every four seconds and shows the latest 30 runs with up to 100 recent chapter results per run. Run history is available before account sign-in.
+Open **学习任务**, select courses and configure **学习设置** before starting. Use **从 CLI 导入并保存** to reuse course, provider and notification settings from the local `config.ini`. A visible Chromium window on the host opens one chapter at a time. The queue waits for native audio and video playback to end. For chapter quizzes it can fill answers from ordered providers, save drafts or submit when the matched-answer ratio reaches your selected threshold. The UI reports a save or submission after the course page acknowledges it. Reading, attendance and identity checks wait for the student. Pause, resume, skip or stop from the task panel.
+
+Local practice supports bulk input and question-bank suggestions. Account-specific settings and service credentials are stored under `saves/webui-settings/`, with owner-only file permissions on POSIX. External question banks receive the questions and options when queried.
+
+Open **运行记录** for chapter outcomes from browser tasks and local CLI runs. The page refreshes every four seconds and shows the latest 30 runs with up to 100 recent chapter results per run. Progress snapshots live under `saves/webui-runs/`.
 
 This fork builds on [Samueli924/chaoxing](https://github.com/Samueli924/chaoxing). The upstream CLI documentation follows.
 

@@ -9,24 +9,42 @@ from time import monotonic
 import requests
 from flask import Flask, jsonify, request, send_from_directory, session
 
+import webui_settings as profiles
 from api.config import GlobalConst
 from api.run_history import recent_runs
 from webui_catalog import Catalog, CatalogError
+from webui_quiz import choice_indexes
+from webui_study import StudyManager
 
 ROOT = Path(__file__).resolve().parent
 
 
-def create_app(catalog_factory=Catalog, history_reader=recent_runs):
+def create_app(
+    catalog_factory=Catalog,
+    history_reader=recent_runs,
+    study_manager=None,
+    profile_folder=profiles.PROFILES,
+):
     app = Flask(__name__, static_folder=None)
     app.config.update(
         SECRET_KEY=secrets.token_bytes(32),
         SESSION_COOKIE_NAME="cx_webui",
         SESSION_COOKIE_SAMESITE="Strict",
         TRUSTED_HOSTS=["localhost", "127.0.0.1", "[::1]"],
-        MAX_CONTENT_LENGTH=8192,
+        MAX_CONTENT_LENGTH=32768,
     )
+    study = study_manager or StudyManager()
     clients = {}
     registry = Lock()
+
+    def expire(key, keep_owner=None):
+        item = clients.pop(key, None)
+        if item:
+            owner = item["catalog"].owner
+            if owner != keep_owner and not any(
+                other["catalog"].owner == owner for other in clients.values()
+            ):
+                study.stop_session(owner)
 
     def active():
         with registry:
@@ -35,7 +53,7 @@ def create_app(catalog_factory=Catalog, history_reader=recent_runs):
             if item and monotonic() - item["used"] <= 8 * 3600:
                 item["used"] = monotonic()
                 return item
-            clients.pop(key, None)
+            expire(key)
             return None
 
     def payload(client):
@@ -106,8 +124,8 @@ def create_app(catalog_factory=Catalog, history_reader=recent_runs):
             for key in [
                 k for k, v in clients.items() if monotonic() - v["used"] > 8 * 3600
             ]:
-                clients.pop(key)
-            clients.pop(session.get("client"), None)
+                expire(key, keep_owner=client.owner)
+            expire(session.get("client"), keep_owner=client.owner)
             key = secrets.token_urlsafe(24)
             clients[key] = {"catalog": client, "lock": Lock(), "used": monotonic()}
             session["client"] = key
@@ -119,6 +137,7 @@ def create_app(catalog_factory=Catalog, history_reader=recent_runs):
             item = clients.pop(session.pop("client", None), None)
         if item:
             with item["lock"]:
+                study.stop_session(item["catalog"].owner)
                 item["catalog"].http.close()
         return {"connected": False}
 
@@ -136,7 +155,7 @@ def create_app(catalog_factory=Catalog, history_reader=recent_runs):
             except CatalogError as exc:
                 if exc.status == 401:
                     with registry:
-                        clients.pop(session.pop("client", None), None)
+                        expire(session.pop("client", None))
                     client.http.close()
                 raise
             except (KeyError, IndexError, AttributeError, ValueError):
@@ -153,6 +172,78 @@ def create_app(catalog_factory=Catalog, history_reader=recent_runs):
     @app.get("/api/courses/<key>/chapters/<chapter>/review")
     def review(key, chapter):
         return read("review", key, chapter)
+
+    def connected():
+        item = active()
+        if not item:
+            raise CatalogError("请先连接学习通账号。", 401)
+        return item
+
+    @app.post("/api/courses/<key>/chapters/<chapter>/suggestions")
+    def suggestions(key, chapter):
+        item = connected()
+        with item["lock"]:
+            client = item["catalog"]
+            fields = profiles.load(client.owner, profile_folder)["tiku"]
+            questions = client.review(key, chapter)["questions"]
+        bank = profiles.answer_service(fields)
+        if not bank:
+            raise CatalogError("请先在学习设置中选择一个题库或模型。", 400)
+        inputs = [{**q, "options": "\n".join(q["options"])} for q in questions]
+        answers = bank.query_all(inputs, query_delay=float(fields["delay"]))
+        found = {}
+        for q, answer in zip(questions, answers):
+            if not answer:
+                continue
+            if q["type"] in ("single", "multiple", "judgement"):
+                choices = q["options"] or (
+                    ["正确", "错误"] if q["type"] == "judgement" else []
+                )
+                ids = choice_indexes(str(answer), choices, q["type"], bank)
+                if ids:
+                    found[q["id"]] = (
+                        [choices[i] for i in ids]
+                        if q["type"] == "multiple"
+                        else choices[ids[0]]
+                    )
+            else:
+                found[q["id"]] = str(answer)
+        return {"answers": found, "total": len(questions)}
+
+    @app.route("/api/study/settings", methods=["GET", "POST"])
+    def study_settings():
+        owner = connected()["catalog"].owner
+        if request.method == "POST":
+            return profiles.save(owner, request.get_json(silent=True), profile_folder)
+        return profiles.public(profiles.load(owner, profile_folder))
+
+    @app.post("/api/study/settings/import")
+    def import_study_settings():
+        return profiles.import_cli(connected()["catalog"].owner, profile_folder)
+
+    @app.route("/api/study", methods=["GET", "POST"])
+    def study_session():
+        item = connected()
+        client = item["catalog"]
+        if request.method == "POST":
+            fields = request.get_json(silent=True)
+            if not isinstance(fields, dict):
+                raise CatalogError("请选择课程。", 400)
+            cfg = profiles.load(client.owner, profile_folder)
+            if cfg["study"]["media"] == cfg["study"]["quiz"] == "false":
+                raise CatalogError("至少开启课程播放或章节测验中的一项。", 400)
+            with item["lock"]:
+                return jsonify(study.start(client, fields.get("courses"), cfg)), 201
+        task = study.current(client.owner)
+        return jsonify(task.snapshot() if task else None)
+
+    @app.post("/api/study/<task_id>/<op>")
+    def study_action(task_id, op):
+        task = study.current(connected()["catalog"].owner)
+        if not task or task.id != task_id:
+            raise CatalogError("找不到这个学习任务。", 404)
+        task.control(op)
+        return task.snapshot()
 
     @app.get("/api/runs")
     def runs():

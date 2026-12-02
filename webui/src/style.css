@@ -604,3 +604,107 @@ h3 {
   line-height: 1.8;
   margin: 8px 0 0;
 }
+.study-grid {
+  display: grid;
+  grid-template-columns: minmax(230px, 32%) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.study-pick,
+.study-main {
+  padding: 22px;
+  min-width: 0;
+}
+.study-pick {
+  display: grid;
+  gap: 14px;
+}
+.study-pick h2,
+.study-main h2 {
+  font-size: 21px;
+}
+.study-courses {
+  max-height: 50vh;
+  overflow: auto;
+  display: grid;
+  gap: 12px;
+}
+.study-courses small {
+  display: block;
+  color: var(--muted);
+}
+.study-idle {
+  text-align: center;
+  padding: 35px 12px;
+  color: var(--muted);
+}
+.study-idle > .anticon {
+  font-size: 32px;
+  color: var(--blue);
+  margin-bottom: 10px;
+}
+.study-idle p,
+.study-onsite p {
+  margin: 10px 0 20px;
+}
+.study-actions,
+.study-foot {
+  padding-top: 16px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.study-events {
+  max-height: 240px;
+  overflow: auto;
+  color: var(--muted);
+  padding-left: 20px;
+}
+.study-onsite {
+  line-height: 1.7;
+}
+@media (max-width: 767px) {
+  .study-grid {
+    grid-template-columns: 1fr;
+  }
+  .study-courses {
+    max-height: 170px;
+  }
+  .study-actions {
+    position: sticky;
+    bottom: 0;
+    background: white;
+    padding: 12px 0;
+  }
+  .mast {
+    flex-wrap: wrap;
+    gap: 6px 14px;
+  }
+  .mast nav {
+    order: 3;
+    width: 100%;
+    height: 36px;
+    justify-content: space-around;
+  }
+  .mast .brand,
+  .mast-actions {
+    margin-top: 8px;
+  }
+}
+.practice-tools,
+.practice-bulk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+}
+.practice-bulk textarea {
+  flex: 1;
+}
+
+.run-origin {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  text-align: left;
+}

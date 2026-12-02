@@ -1,0 +1,346 @@
+import React, { useState } from "react";
+import {
+  Alert,
+  Button,
+  Drawer,
+  Form,
+  Input,
+  InputNumber,
+  Select,
+  Space,
+  Switch,
+  Tabs,
+} from "antd";
+import { api, Problem } from "./shared";
+
+const names = {
+  speed: "播放器提供的播放速度",
+  jobs: "并行读取课程目录数",
+  notopen_action: "未开放章节",
+  retry_interval: "重试间隔（秒）",
+  work_redo_enabled: "允许用原页面的重做按钮重做错题",
+  work_max_retries: "最多重做次数",
+  check_sign: "开始前检查进行中的签到",
+  media: "播放课程音视频",
+  quiz: "处理章节测验",
+  check_llm_connection: "启动时检查模型连接",
+  submit: "达到覆盖率后提交",
+  cover_rate: "提交所需覆盖率（0–1）",
+  delay: "题目查询间隔（秒）",
+  tokens: "题库 Token（多个用逗号分隔）",
+  likeapi_search: "联网搜索",
+  likeapi_vision: "图片识别",
+  likeapi_model: "LIKE 模型",
+  likeapi_retry: "查询失败后重试",
+  likeapi_retry_times: "最多查询重试次数",
+  url: "服务地址",
+  go_authorization: "GO 题库 Token",
+  go_min_interval: "GO 最小查询间隔（秒）",
+  go_retry_times: "GO 重试次数",
+  go_retry_backoff: "GO 重试退避系数",
+  endpoint: "兼容 OpenAI 的 API 地址",
+  key: "模型 API Key",
+  model: "模型名称",
+  min_interval_seconds: "模型调用间隔（秒）",
+  http_proxy: "模型请求代理",
+  siliconflow_key: "硅基流动 API Key",
+  siliconflow_model: "硅基流动模型",
+  siliconflow_endpoint: "硅基流动 API 地址",
+  manual_mode_default: "手动练习输入方式",
+  manual_mode_separator: "批量输入分隔符",
+  true_list: "判断题正确答案别名",
+  false_list: "判断题错误答案别名",
+  tg_chat_id: "Telegram 会话 ID",
+};
+const nums = {
+  speed: [1, 2, 0.25],
+  jobs: [1, 8, 1],
+  retry_interval: [0, 60, 1],
+  work_max_retries: [0, 10, 1],
+  cover_rate: [0, 1, 0.05],
+  delay: [0, 60, 0.1],
+  go_min_interval: [0, 60, 0.1],
+  go_retry_times: [0, 10, 1],
+  go_retry_backoff: [1, 10, 0.1],
+  min_interval_seconds: [0, 120, 1],
+  likeapi_retry_times: [0, 10, 1],
+};
+const bools = new Set([
+  "media",
+  "quiz",
+  "work_redo_enabled",
+  "check_sign",
+  "check_llm_connection",
+  "submit",
+  "likeapi_search",
+  "likeapi_vision",
+  "likeapi_retry",
+]);
+const secrets = new Set([
+  "tokens",
+  "key",
+  "siliconflow_key",
+  "go_authorization",
+  "url",
+  "http_proxy",
+  "tg_chat_id",
+]);
+const banks = {
+  TikuManual: "手动输入",
+  TikuYanxi: "言溪题库",
+  TikuGo: "GO 题库",
+  TikuLike: "LIKE 知识库",
+  TikuAdapter: "自建题库",
+  AI: "兼容 OpenAI 的模型",
+  SiliconFlow: "硅基流动",
+};
+const choices = {
+  notopen_action: {
+    ask: "等待我处理",
+    retry: "重新读取三次后等待",
+    continue: "跳过",
+  },
+  manual_mode_default: { single: "逐题填写", batch: "批量填写" },
+  manual_mode_separator: {
+    ";": "分号",
+    ",": "逗号",
+    space: "空格",
+    newline: "换行",
+  },
+};
+const asOptions = (obj) =>
+  Object.entries(obj).map(([value, label]) => ({ value, label }));
+
+export default function StudySettings({ profile, close, saved }) {
+  const [cfg, set] = useState(profile.settings);
+  const [changes, change] = useState({});
+  const [error, setError] = useState(null),
+    [busy, setBusy] = useState(false);
+  function update(section, key, v) {
+    const value = String(v);
+    set((prev) => ({ ...prev, [section]: { ...prev[section], [key]: value } }));
+    change((prev) => ({
+      ...prev,
+      [section]: { ...prev[section], [key]: value },
+    }));
+  }
+  async function importCli() {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api("study/settings/import", {});
+      saved(result);
+      set(result.settings);
+      change({});
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function commit() {
+    setBusy(true);
+    setError(null);
+    try {
+      saved(await api("study/settings", changes));
+      close();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  function field(section, key) {
+    const v = cfg[section][key],
+      id = section + "-" + key,
+      label = names[key];
+    const props = { id, "aria-label": label },
+      put = (x) => update(section, key, x);
+    let control;
+    if (bools.has(key))
+      control = <Switch {...props} checked={v === "true"} onChange={put} />;
+    else if (nums[key]) {
+      const [min, max, step] = nums[key];
+      control = (
+        <InputNumber
+          {...props}
+          value={v === "" ? null : Number(v)}
+          min={min}
+          max={max}
+          step={step}
+          onChange={(n) => put(n ?? "")}
+        />
+      );
+    } else if (choices[key])
+      control = (
+        <Select
+          {...props}
+          value={v}
+          options={asOptions(choices[key])}
+          onChange={put}
+        />
+      );
+    else if (secrets.has(key))
+      control = (
+        <Space.Compact block>
+          <Input.Password
+            {...props}
+            autoComplete="new-password"
+            value={v}
+            placeholder={
+              profile.saved.includes(section + "." + key) &&
+              changes[section]?.[key] === undefined
+                ? "已保存，留空保留"
+                : "输入后保存到本机"
+            }
+            onChange={(e) => put(e.target.value)}
+          />
+          <Button aria-label={"清除" + label} onClick={() => put("")}>
+            清除
+          </Button>
+        </Space.Compact>
+      );
+    else
+      control = (
+        <Input {...props} value={v} onChange={(e) => put(e.target.value)} />
+      );
+    return (
+      <Form.Item key={section + key} label={label} htmlFor={id}>
+        {control}
+      </Form.Item>
+    );
+  }
+  const pick = cfg.tiku.provider.split(",").filter(Boolean);
+  const fields = (s, ks) => ks.map((k) => field(s, k));
+  const providerFields = [
+    ["TikuYanxi TikuLike", ["tokens"]],
+    [
+      "TikuLike",
+      [
+        "likeapi_model",
+        "likeapi_vision",
+        "likeapi_search",
+        "likeapi_retry",
+        "likeapi_retry_times",
+      ],
+    ],
+    ["TikuAdapter", ["url"]],
+    [
+      "TikuGo",
+      [
+        "go_authorization",
+        "go_min_interval",
+        "go_retry_times",
+        "go_retry_backoff",
+      ],
+    ],
+    ["AI", ["endpoint", "model", "key", "http_proxy"]],
+    [
+      "SiliconFlow",
+      ["siliconflow_endpoint", "siliconflow_model", "siliconflow_key"],
+    ],
+    ["AI SiliconFlow", ["min_interval_seconds", "check_llm_connection"]],
+    ["TikuManual", ["manual_mode_default", "manual_mode_separator"]],
+  ];
+  return (
+    <Drawer
+      open
+      title="学习设置"
+      onClose={close}
+      size="large"
+      footer={
+        <div className="study-foot">
+          <Button disabled={busy} onClick={importCli}>
+            从 CLI 导入并保存
+          </Button>
+          <Button onClick={close}>取消</Button>
+          <Button loading={busy} type="primary" onClick={commit}>
+            保存设置
+          </Button>
+        </div>
+      }
+    >
+      <Problem error={error} />
+      <Form layout="vertical">
+        <Tabs
+          items={[
+            {
+              key: "course",
+              label: "课程",
+              children: fields("study", [
+                "media",
+                "quiz",
+                "speed",
+                "jobs",
+                "notopen_action",
+                "retry_interval",
+                "check_sign",
+                "work_redo_enabled",
+                "work_max_retries",
+              ]),
+            },
+            {
+              key: "bank",
+              label: "题库与测验",
+              children: (
+                <>
+                  <Form.Item label="题库顺序（按选择顺序回退）">
+                    <Select
+                      aria-label="题库顺序"
+                      mode="multiple"
+                      value={pick}
+                      options={asOptions(banks)}
+                      onChange={(v) => update("tiku", "provider", v.join(","))}
+                    />
+                  </Form.Item>
+                  {providerFields
+                    .filter(([list]) =>
+                      pick.some((p) => list.split(" ").includes(p)),
+                    )
+                    .map(([, ks]) => fields("tiku", ks))}
+                  {fields("tiku", [
+                    "submit",
+                    "cover_rate",
+                    "delay",
+                    "true_list",
+                    "false_list",
+                  ])}
+                  <Alert
+                    type="info"
+                    showIcon
+                    title="配置外部题库后，查询时会把题目和选项发给所选服务。"
+                  />
+                </>
+              ),
+            },
+            {
+              key: "notice",
+              label: "通知",
+              children: (
+                <>
+                  <Form.Item label="任务结束或出错时通知">
+                    <Select
+                      aria-label="通知服务"
+                      value={cfg.notification.provider}
+                      options={asOptions({
+                        "": "关闭",
+                        ServerChan: "Server 酱",
+                        Qmsg: "Qmsg 酱",
+                        Bark: "Bark",
+                        Telegram: "Telegram",
+                      })}
+                      onChange={(v) => update("notification", "provider", v)}
+                    />
+                  </Form.Item>
+                  {cfg.notification.provider && field("notification", "url")}
+                  {cfg.notification.provider === "Telegram" &&
+                    field("notification", "tg_chat_id")}
+                </>
+              ),
+            },
+          ]}
+        />
+      </Form>
+    </Drawer>
+  );
+}

@@ -1,0 +1,512 @@
+"""Run account-scoped foreground study sessions and expose cooperative controls."""
+
+import re
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Condition, Lock, Thread
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+try:
+    from playwright.sync_api import Error as BrowserError
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
+
+    class BrowserError(Exception):
+        pass
+
+
+from api.base import Chaoxing
+from api.process import pending_sign_activities
+from api.run_history import RunHistory
+from webui_catalog import Catalog, CatalogError
+from webui_quiz import QUESTIONS, action, has_feedback, perform_quiz
+from webui_settings import answer_service, notify
+
+DONE = {"finished", "failed", "stopped"}
+PLATFORM_DONE = re.compile(r"本章节任务已完成|本节任务点已全部完成")
+TAB_NAMES = re.compile(
+    r"^\s*\d*\s*(视频|音频|章节测验|章节测试|阅读|文档|课件|直播|PPT)\s*$", re.I
+)
+
+
+class Stopped(Exception):
+    pass
+
+
+class Skipped(Exception):
+    pass
+
+
+class Task:
+    def __init__(self):
+        self.condition = Condition()
+        self.id = uuid4().hex
+        self.state = "running"
+        self.command = None
+        self.detail = ""
+        self.current = ""
+        self.events = []
+        self.total = self.processed = self.skipped = self.failed = 0
+        self.media = None
+
+    def snapshot(self):
+        with self.condition:
+            return {
+                "id": self.id,
+                "state": self.state,
+                "detail": self.detail,
+                "current": self.current,
+                "events": list(self.events),
+                "total": self.total,
+                "processed": self.processed,
+                "skipped": self.skipped,
+                "failed": self.failed,
+            }
+
+    def note(self, message):
+        with self.condition:
+            self.detail = message
+            self.events = (self.events + [message])[-60:]
+
+    def control(self, op):
+        with self.condition:
+            if self.state in DONE or self.state == "stopping":
+                raise CatalogError("此任务已结束或正在停止。", 409)
+            if op == "stop":
+                self.state = "stopping"
+            elif op == "pause" and self.state == "running":
+                self.state = "paused"
+            elif op == "resume" and self.state in ("paused", "waiting"):
+                self.state = "running"
+            elif op == "skip" and self.current:
+                self.command = "skip"
+                self.state = "running"
+            else:
+                raise CatalogError("当前状态下无法执行此操作。", 409)
+            self.condition.notify_all()
+
+    def checkpoint(self):
+        paused_media = False
+        with self.condition:
+            while self.state == "paused":
+                if self.media and not paused_media:
+                    paused_media = self.media.evaluate(
+                        "e=>{const playing=!e.paused; e.pause(); return playing}"
+                    )
+                self.condition.wait(0.4)
+            if self.state == "stopping":
+                raise Stopped()
+            if self.command == "skip":
+                self.command = None
+                raise Skipped()
+        if paused_media:
+            self.media.evaluate("e=>e.play().catch(()=>{})")
+
+    def attend(self, message):
+        self.checkpoint()
+        with self.condition:
+            if self.state == "stopping":
+                raise Stopped()
+            self.note(message)
+            self.state = "waiting"
+            while self.state == "waiting":
+                self.condition.wait()
+        self.checkpoint()
+
+    def lookup(self, fn):
+        result = Future()
+
+        def work():
+            try:
+                result.set_result(fn())
+            except Exception as exc:
+                result.set_exception(exc)
+
+        Thread(target=work, daemon=True).start()
+        while not result.done():
+            self.delay(0.15)
+        self.checkpoint()
+        return result.result()
+
+    def delay(self, seconds):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            self.checkpoint()
+            time.sleep(min(0.25, max(0, until - time.monotonic())))
+
+
+def clone_catalog(original):
+    client = Catalog()
+    client.http.cookies.update(original.http.cookies.copy())
+    client.courses = dict(original.courses)
+    client.owner = original.owner
+    return client
+
+
+class StudyManager:
+    def __init__(self, runner=None):
+        self.runner = runner or run
+        self.tasks = {}
+        self.lock = Lock()
+
+    def current(self, owner):
+        with self.lock:
+            return self.tasks.get(owner)
+
+    def stop_session(self, owner):
+        task = self.current(owner)
+        if task:
+            with task.condition:
+                if task.state not in DONE and task.state != "stopping":
+                    task.control("stop")
+
+    def start(self, catalog, keys, config):
+        if (
+            not isinstance(keys, list)
+            or not keys
+            or not all(isinstance(k, str) and k in catalog.courses for k in keys)
+        ):
+            raise CatalogError("请选择当前账号的课程。", 400)
+        with self.lock:
+            existing = self.tasks.get(catalog.owner)
+            if existing and existing.snapshot()["state"] not in DONE:
+                raise CatalogError("当前账号已有学习任务。", 409)
+            task = Task()
+            client = clone_catalog(catalog)
+            self.tasks[catalog.owner] = task
+
+            def worker():
+                try:
+                    self.runner(task, client, list(dict.fromkeys(keys)), config)
+                    task.checkpoint()
+                    state = "finished"
+                except Stopped:
+                    state = "stopped"
+                except Exception as exc:
+                    task.note(
+                        str(exc)
+                        if isinstance(exc, CatalogError)
+                        else (
+                            "课程窗口已关闭或无法启动，请检查浏览器安装并重新开始。"
+                            if isinstance(exc, BrowserError)
+                            else "任务出错，请检查课程或服务设置后重试。"
+                        )
+                    )
+                    state = "failed"
+                finally:
+                    client.http.close()
+                with task.condition:
+                    task.state = state
+                    task.current = ""
+                if (
+                    state in ("finished", "failed")
+                    and config["notification"]["provider"]
+                ):
+                    try:
+                        notify(
+                            config["notification"],
+                            "学习任务" + ("已结束" if state == "finished" else "出错"),
+                        )
+                    except Exception:
+                        task.note("外部通知发送失败。")
+
+            Thread(target=worker, name="webui-study", daemon=True).start()
+            return task.snapshot()
+
+
+def platform_frames(page):
+    return [
+        f
+        for f in page.frames
+        if (urlsplit(f.url).hostname or "").endswith(".chaoxing.com")
+        and urlsplit(f.url).scheme == "https"
+        and "/exam" not in urlsplit(f.url).path.lower()
+    ]
+
+
+def needs_attention(frames):
+    return any(
+        has_feedback(
+            f, re.compile(r"^(请输入验证码|请完成人脸识别|请完成身份验证|安全验证)$")
+        )
+        for f in frames
+    )
+
+
+def play_media(player, task, speed):
+    task.media = player
+    try:
+        # Select the speed only when the native course player offers it.
+        if float(speed) != 1:
+            frame = player.element_handle().owner_frame()
+            menu = frame.locator(".vjs-playback-rate:visible").first
+            if menu.count():
+                menu.hover()
+            label = re.compile(
+                "^" + re.escape(format(float(speed), "g")) + r"\s*[xX倍]$"
+            )
+            option = frame.get_by_role("menuitemradio", name=label).first
+            if option.count() and option.is_visible():
+                option.click()
+            else:
+                task.note("播放器未提供所选倍速，沿用当前速度")
+        if not player.evaluate("e=>e.ended"):
+            player.evaluate("e=>{e.play().catch(()=>{});}")
+            task.delay(0.4)
+        while not player.evaluate("e=>e.ended"):
+            task.checkpoint()
+            if player.evaluate("e=>e.error!==null"):
+                raise CatalogError("课程播放器报告错误。")
+            if player.evaluate("e=>e.paused && !e.ended"):
+                task.attend("播放器已暂停。请在课程窗口继续播放，再点继续。")
+            task.delay(0.6)
+        task.note("课程播放器已播放至结尾")
+    finally:
+        task.media = None
+        try:
+            player.evaluate("e=>{if(!e.ended)e.pause()}", timeout=500)
+        except BrowserError:
+            pass
+
+
+def retry_locked(client, key, chapter, task, options):
+    tries = 0
+    while chapter["locked"]:
+        if options["notopen_action"] == "continue":
+            raise Skipped()
+        if options["notopen_action"] == "retry" and tries < 3:
+            tries += 1
+            task.delay(float(options["retry_interval"]))
+        else:
+            task.attend("章节尚未开放。完成前置要求后可继续检查，也可以跳过。")
+        refreshed = client.contents(key)
+        chapter = next((p for p in refreshed if p["id"] == chapter["id"]), None)
+        if chapter is None:
+            raise Skipped()
+    return chapter
+
+
+def study_view(page, task, bank, config):
+    opts = config["study"]
+    task.delay(0.6)
+    frames = platform_frames(page)
+    deadline = time.monotonic() + 6
+    while (
+        time.monotonic() < deadline
+        and frames
+        and not needs_attention(frames)
+        and not any(
+            f.locator(
+                "video:visible,audio,"
+                + QUESTIONS
+                + ",.ans-cc:visible,iframe[src*=document]:visible,iframe[src*=read]:visible"
+            ).count()
+            for f in frames
+            if not f.is_detached()
+        )
+    ):
+        task.delay(0.3)
+        frames = platform_frames(page)
+    while (
+        not frames
+        or needs_attention(frames)
+        or "passport" in (urlsplit(page.url).hostname or "")
+    ):
+        task.attend("请在课程窗口完成登录或验证，然后继续。")
+        frames = platform_frames(page)
+    handled = False
+    for f in frames:
+        if f.is_detached():
+            continue
+        if opts["media"] == "true":
+            for player in f.locator("video:visible,audio").all():
+                task.checkpoint()
+                play_media(player, task, opts["speed"])
+                handled = True
+        if (
+            opts["quiz"] == "true"
+            and not f.is_detached()
+            and f.locator(QUESTIONS).count()
+        ):
+            attempts = set()
+            if bank:
+                bank.set_work_feedback(None)
+            result = perform_quiz(f, task, bank, config["tiku"], attempts)
+            if result == "manual":
+                task.note("已返回人工处理的章节测验")
+            retries = (
+                int(opts["work_max_retries"])
+                if opts["work_redo_enabled"] == "true"
+                else 0
+            )
+            for _ in range(retries):
+                if (
+                    result != "submitted"
+                    or f.is_detached()
+                    or not has_feedback(f, re.compile("有错题|回答错误"))
+                ):
+                    break
+                redo = action(f, ["重做", "重新作答"])
+                if not redo:
+                    break
+                task.checkpoint()
+                feedback = (
+                    f.locator(".singleQuesId:visible")
+                    .filter(has_text=re.compile("回答错误|答错"))
+                    .all_inner_texts()
+                )
+                bank.set_work_feedback(
+                    [text[:800] for text in feedback[:30]]
+                    or "上一次提交存在错题，请重新核对答案。"
+                )
+                redo.click()
+                f.locator(QUESTIONS).first.wait_for(state="visible", timeout=5000)
+                result = perform_quiz(f, task, bank, config["tiku"], attempts)
+            handled = True
+    docs = any(
+        f.locator(
+            'iframe[src*="/document/"]:visible,iframe[src*="/read/"]:visible'
+        ).count()
+        for f in frames
+        if not f.is_detached()
+    )
+    if not handled or docs:
+        if any(has_feedback(f, PLATFORM_DONE) for f in frames if not f.is_detached()):
+            task.note("平台显示本节任务点已完成")
+        else:
+            task.attend("请在课程窗口阅读课件或处理当前内容，结束后点继续。")
+            task.note("本人确认已处理当前内容")
+
+
+def study_chapter(page, chapter, task, bank, config):
+    for attempt in range(3):
+        task.checkpoint()
+        try:
+            response = page.goto(
+                chapter["url"], wait_until="domcontentloaded", timeout=20000
+            )
+        except BrowserError:
+            if attempt == 2 or page.is_closed():
+                raise
+            task.note("课程页加载失败，正在重新打开")
+            task.delay(float(config["study"]["retry_interval"]))
+            continue
+        if response and response.status in (401, 403):
+            task.attend("学习通要求本人登录或验证。处理后点继续。")
+        break
+    task.delay(1)
+    tabs = page.locator(
+        '[role="tab"]:visible, .tabtags span:visible, .tabtags a:visible'
+    ).filter(has_text=TAB_NAMES)
+    names = list(dict.fromkeys(tabs.all_inner_texts()))
+    if not names:
+        study_view(page, task, bank, config)
+        return
+    for name in names:
+        task.checkpoint()
+        tab = tabs.filter(has_text=re.compile("^" + re.escape(name) + "$")).first
+        if tab.count():
+            tab.click()
+            study_view(page, task, bank, config)
+
+
+def run(task, client, keys, config):
+    opts = config["study"]
+    if sync_playwright is None:
+        raise CatalogError("请先安装 requirements-webui.txt 并安装 Chromium 浏览器。")
+
+    def read_directory(key):
+        isolated = clone_catalog(client)
+        try:
+            return key, isolated.contents(key)
+        finally:
+            isolated.http.close()
+
+    task.note("正在读取所选课程的章节目录")
+    with ThreadPoolExecutor(max_workers=int(opts["jobs"])) as pool:
+        directories = list(pool.map(read_directory, keys))
+    task.checkpoint()
+    if opts["check_sign"] == "true":
+        for key in keys:
+            items = pending_sign_activities(
+                Chaoxing.get_activity_list(client.course(key), session=client.http)
+            )
+            if items:
+                task.attend(
+                    "请在学习通完成当前签到："
+                    + "、".join(str(i["name"]) for i in items)
+                )
+    bank = answer_service(config["tiku"]) if opts["quiz"] == "true" else None
+    if bank and config["tiku"]["check_llm_connection"] == "true":
+        for provider in getattr(bank, "providers", [bank]):
+            if hasattr(provider, "check_llm_connection") and not task.lookup(
+                provider.check_llm_connection
+            ):
+                raise CatalogError("模型连接失败，请检查服务地址和密钥。")
+    task.checkpoint()
+    task.total = sum(len(points) for _, points in directories)
+    history = RunHistory(task.total, source="webui")
+    try:
+        if task.total:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=False)
+                try:
+                    ctx = browser.new_context()
+                    ctx.add_cookies(
+                        [
+                            {
+                                "name": c.name,
+                                "value": c.value,
+                                "domain": c.domain,
+                                "path": c.path or "/",
+                                "secure": c.secure,
+                            }
+                            for c in client.http.cookies
+                            if c.domain
+                            and (
+                                c.domain == "chaoxing.com"
+                                or c.domain.endswith(".chaoxing.com")
+                            )
+                        ]
+                    )
+                    page = ctx.new_page()
+                    page.set_default_timeout(5000)
+                    for key, points in directories:
+                        title = client.course(key)["title"]
+                        for chapter in points:
+                            task.current = title + " · " + chapter["title"]
+                            history.studying(title, chapter["title"])
+                            try:
+                                task.checkpoint()
+                                opened = retry_locked(client, key, chapter, task, opts)
+                                study_chapter(page, opened, task, bank, config)
+                                outcome = "success"
+                                task.processed += 1
+                            except Skipped:
+                                outcome = "skipped"
+                                task.skipped += 1
+                                task.note("已跳过当前章节")
+                            except (CatalogError, BrowserError) as exc:
+                                if page.is_closed():
+                                    raise
+                                task.checkpoint()
+                                outcome = "failed"
+                                task.failed += 1
+                                task.note(
+                                    str(exc)
+                                    if isinstance(exc, CatalogError)
+                                    else "章节页面已改变或操作超时。"
+                                )
+                            history.record(title, chapter["title"], outcome)
+                            task.current = ""
+                finally:
+                    browser.close()
+    except BaseException:
+        history.finish("interrupted")
+        raise
+    history.finish("finished")
+    task.note(
+        f"章节队列结束：已处理 {task.processed}，跳过 {task.skipped}，失败 {task.failed}"
+    )

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Alert } from "antd";
 
 export async function api(path, data, signal) {
@@ -42,7 +42,10 @@ export function useSaved(key) {
     }
   });
   const [failed, setFailed] = useState(false);
-  function save(next) {
+  const latest = useRef(value);
+  function save(change) {
+    const next = typeof change === "function" ? change(latest.current) : change;
+    latest.current = next;
     set(next);
     try {
       localStorage.setItem(key, JSON.stringify(next));
