@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup
 
 from api.decode import decode_questions_info
 from webui_catalog import PORTAL, CatalogError
-from webui_quiz import choice_indexes
+from webui_quiz import SAVE_ACTIONS, SUBMISSION_RECEIPT, SUBMIT_ACTIONS, choice_indexes
 
 
 def quiz_answer(question, answer, bank):
@@ -34,9 +34,40 @@ def quiz_answer(question, answer, bank):
 
 def process_quiz(task, client, page, bank, fields):
     """Return saved/submitted only after Chaoxing acknowledges the form."""
-    if not bank:
+    if (urlsplit(page.url).scheme, urlsplit(page.url).netloc) != (
+        "https",
+        urlsplit(PORTAL).netloc,
+    ):
         return "manual"
     soup = BeautifulSoup(page.text, "lxml")
+    buttons = {
+        el.get_text(strip=True) or el.get("value")
+        for el in soup.select(
+            "button:not([disabled]),a,input[type=submit]:not([disabled]),input[type=button]:not([disabled])"
+        )
+    }
+    if not buttons.intersection(SUBMIT_ACTIONS + SAVE_ACTIONS):
+        # Only accept receipt text in a server-rendered status or grade element.
+        for node in soup.select(
+            "output,[role=status],.workStatus,.work-status,.grade,.score,.totalScore"
+        ):
+            if node.find_parent(class_="singleQuesId") or any(
+                el.has_attr("hidden")
+                or el.get("aria-hidden") == "true"
+                or re.search(
+                    r"display\s*:\s*none|visibility\s*:\s*hidden",
+                    el.get("style", ""),
+                    re.I,
+                )
+                for el in (node, *node.parents)
+            ):
+                continue
+            if SUBMISSION_RECEIPT.fullmatch(node.get_text(strip=True)):
+                task.note("官网显示本次测验已提交")
+                return "confirmed"
+        return "manual"
+    if not bank:
+        return "manual"
     form = soup.select_one("form .singleQuesId .TiMu")
     if not form:
         return "manual"
@@ -46,11 +77,6 @@ def process_quiz(task, client, page, bank, fields):
     target = PORTAL + "/mooc-ans/work/addStudentWorkNew"
     action = form.get("action")
     if action and urljoin(page.url, action) != target:
-        return "manual"
-    if (urlsplit(page.url).scheme, urlsplit(page.url).netloc) != (
-        "https",
-        urlsplit(PORTAL).netloc,
-    ):
         return "manual"
     # Leave an existing draft, a read-only result or a verification prompt with its owner.
     if (
@@ -68,17 +94,7 @@ def process_quiz(task, client, page, bank, fields):
         )
     ):
         return "manual"
-    buttons = {
-        el.get_text(strip=True) or el.get("value")
-        for el in soup.select(
-            "button:not([disabled]),a,input[type=submit]:not([disabled]),input[type=button]:not([disabled])"
-        )
-    }
-    if soup.select_one(
-        "#cxSecretStyle,.singleQuesId .font-cxsecret"
-    ) or not buttons.intersection(
-        {"提交", "提交作业", "提交测验", "暂存", "保存", "保存答案"}
-    ):
+    if soup.select_one("#cxSecretStyle,.singleQuesId .font-cxsecret"):
         return "manual"
     if any(
         not node.select_one(".TiMu .Zy_TItle") for node in form.select(".singleQuesId")
@@ -112,9 +128,7 @@ def process_quiz(task, client, page, bank, fields):
     submit = fields["submit"] == "true" and matched / len(questions) >= float(
         fields["cover_rate"]
     )
-    labels = (
-        ("提交", "提交作业", "提交测验") if submit else ("暂存", "保存", "保存答案")
-    )
+    labels = SUBMIT_ACTIONS if submit else SAVE_ACTIONS
     if not buttons.intersection(labels):
         return "manual"
     form_data["pyFlag"] = "" if submit else "1"
@@ -133,7 +147,8 @@ def process_quiz(task, client, page, bank, fields):
 
 
 def study_in_script(client, key, chapter, task, bank, config):
-    if chapter["visited"]:
+    quiz_only = chapter["visited"]
+    if quiz_only and config["study"]["quiz"] != "true":
         task.note("学习通目录已标记本章完成")
         return
     course = client.course(key)
@@ -142,7 +157,7 @@ def study_in_script(client, key, chapter, task, bank, config):
     handled = False
     disabled = False
     cards = client.cards(course, chapter["id"])
-    if task.strict:
+    if task.strict and not quiz_only:
         cards = list(cards)
         if any(job["type"] in ("video", "audio") for jobs, _ in cards for job in jobs):
             task.attend("本章仍有音视频待播放，请在官方章节完成播放。")
@@ -150,6 +165,8 @@ def study_in_script(client, key, chapter, task, bank, config):
         task.checkpoint()
         for job in jobs:
             kind = job["type"]
+            if quiz_only and kind != "workid":
+                continue
             if kind == "workid" and config["study"]["quiz"] == "true":
                 if not job["jobid"] or job["jobid"] in seen:
                     continue
@@ -157,7 +174,7 @@ def study_in_script(client, key, chapter, task, bank, config):
                 seen.add(job["jobid"])
                 page = client.work_page(course, chapter["id"], job, info)
                 result = process_quiz(task, client, page, bank, config["tiku"])
-                task.submitted = result == "submitted"
+                task.submitted = result in ("submitted", "confirmed")
                 if result == "saved" and config["tiku"]["submit"] == "true":
                     manual.add("已暂存，覆盖率未达到自动提交门槛的测验")
                 elif result == "manual":
@@ -178,7 +195,7 @@ def study_in_script(client, key, chapter, task, bank, config):
                 )
             else:
                 disabled = True
-    if not manual and handled:
+    if not manual and (handled or quiz_only):
         return
     if not manual and disabled:
         return False

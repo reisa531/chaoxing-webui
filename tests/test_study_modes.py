@@ -96,6 +96,95 @@ class StudyModesTest(unittest.TestCase):
             ["pending", "success"],
         )
 
+    def test_visited_script_chapter_still_processes_unconfirmed_quiz(self):
+        from webui_study import run_chapter
+
+        self.cfg["tiku"]["wait_for_receipt"] = "true"
+        task = Task("script")
+        point = {**self.points[0], "visited": True}
+        with (
+            patch.object(
+                self.catalog,
+                "cards",
+                return_value=[
+                    ([{"type": "video"}, {"type": "workid", "jobid": "work-1"}], {})
+                ],
+            ),
+            patch.object(self.catalog, "work_page", return_value=self.page),
+            patch.object(
+                self.catalog.http,
+                "post",
+                return_value=Mock(
+                    status_code=200, **{"json.return_value": {"status": True}}
+                ),
+            ) as post,
+        ):
+            run_chapter(
+                task, self.catalog, None, "12-21", point, self.bank, self.cfg, Mock()
+            )
+        self.assertEqual(task.processed, 1)
+        self.assertEqual(post.call_args.kwargs["data"]["answer7"], "B")
+        self.assertEqual(post.call_args.kwargs["data"]["pyFlag"], "")
+
+    @unittest.skipUnless(
+        os.environ.get("CX_BROWSER_TESTS") and sync_playwright,
+        "requires Playwright Firefox",
+    )
+    def test_visited_chapter_opens_only_unconfirmed_quiz_then_advances(self):
+        from webui_study import run_chapter
+
+        self.cfg["tiku"]["wait_for_receipt"] = "true"
+        first, second = [
+            {
+                **p,
+                "visited": True,
+                "url": "https://mooc1.chaoxing.com/lesson/" + p["id"],
+            }
+            for p in self.points
+        ]
+        job = {"type": "workid", "jobid": "work-1"}
+
+        def cards(course, chapter, **kwargs):
+            return [([{**job, "passed": chapter == second["id"]}], {})]
+
+        task = Task("quiet")
+        clicks = []
+        html = (
+            """<!doctype html><ul class="prev_ul"><li onclick="console.log('video')">1学习视频</li><li onclick="document.querySelector('section').hidden=false;console.log('quiz')">2学习测验</li></ul><section hidden>"""
+            + QUIZ.replace(
+                "document.querySelector('output').textContent='提交成功'",
+                "if(document.querySelector('input[value=B]').checked){console.log('submitted');document.querySelector('output').textContent='提交成功'}",
+            )
+            + "</section>"
+        )
+        with (
+            sync_playwright() as pw,
+            patch.object(self.catalog, "cards", side_effect=cards),
+            patch.object(Catalog, "chapter_confirmed", return_value=True),
+        ):
+            browser = pw.firefox.launch()
+            page = browser.new_page()
+            page.on("console", lambda msg: clicks.append(msg.text))
+            page.route(
+                "**/lesson/*",
+                lambda r: r.fulfill(content_type="text/html; charset=utf-8", body=html),
+            )
+            for point in (first, second):
+                run_chapter(
+                    task,
+                    self.catalog,
+                    page,
+                    "12-21",
+                    point,
+                    self.bank,
+                    self.cfg,
+                    Mock(),
+                )
+            browser.close()
+        self.assertEqual(clicks, ["quiz", "submitted"])
+        self.assertEqual(task.processed, 2)
+        self.bank.query_all.assert_called_once()
+
     def test_script_quiz_draft_existing_answers_and_unconfirmed_response(self):
         task = Task("script")
         fields = dict(self.cfg["tiku"], submit="false")

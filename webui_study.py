@@ -6,7 +6,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from queue import Empty, SimpleQueue
 from threading import Condition, Lock, Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import requests
@@ -21,7 +21,15 @@ from webui_browser import (
     sync_playwright,
 )
 from webui_catalog import HOME, Catalog, CatalogError
-from webui_quiz import QUESTIONS, action, has_feedback, perform_quiz
+from webui_quiz import (
+    QUESTIONS,
+    SAVE_ACTIONS,
+    SUBMIT_ACTIONS,
+    action,
+    has_feedback,
+    perform_quiz,
+    receipt_visible,
+)
 from webui_script import study_in_script
 from webui_settings import answer_service, notify
 
@@ -551,8 +559,22 @@ def study_view(page, task, bank, config, expected=None):
                 redo.click()
                 f.locator(QUESTIONS).first.wait_for(state="visible", timeout=5000)
                 result = perform_quiz(f, task, bank, config["tiku"], attempts)
-            task.submitted = result == "submitted"
+            task.submitted = result in ("submitted", "confirmed")
             handled = True
+    if (
+        not handled
+        and expected == QUESTIONS
+        and any(
+            "/work/" in urlsplit(f.url).path
+            and receipt_visible(f)
+            and not action(f, SUBMIT_ACTIONS + SAVE_ACTIONS)
+            for f in frames
+            if not f.is_detached()
+        )
+    ):
+        task.note("官网显示本次测验已提交")
+        task.submitted = True
+        return
     docs = any(
         f.locator(
             'iframe[src*="/document/"]:visible,iframe[src*="/read/"]:visible'
@@ -568,7 +590,7 @@ def study_view(page, task, bank, config, expected=None):
             task.note("本人确认已处理当前内容")
 
 
-def study_chapter(page, chapter, task, bank, config):
+def study_chapter(page, chapter, task, bank, config, *, quiz_only=False):
     for attempt in range(3):
         task.checkpoint()
         try:
@@ -588,9 +610,15 @@ def study_chapter(page, chapter, task, bank, config):
     ).filter(has_text=TAB_NAMES)
     names = list(dict.fromkeys(tabs.all_inner_texts()))
     if not names:
-        study_view(page, task, bank, config)
+        study_view(page, task, bank, config, QUESTIONS if quiz_only else None)
         return
     task.expect_quiz = any(re.search("测验|测试", name) for name in names)
+    if quiz_only:
+        names = [name for name in names if re.search("测验|测试", name)]
+        if not names:
+            task.expect_quiz = True
+            study_view(page, task, bank, config, QUESTIONS)
+            return
     if task.strict:
         names.sort(key=lambda name: bool(re.search("测验|测试", name)))
     studied = False
@@ -642,7 +670,7 @@ def study_page(mode, client):
         else:
             browser = pw.chromium.launch(headless=False)
         try:
-            context = browser.new_context()
+            context = browser.new_context(locale="zh-CN")
             context.add_cookies(browser_cookies(client.http.cookies))
             page = context.new_page()
             page.set_default_timeout(5000)
@@ -775,7 +803,49 @@ def strict_order(study, fields):
     )
 
 
-def await_confirmation(task, client, key, chapter, reason):
+def refreshed_work_receipts(page):
+    """Reload only the background quiz viewer, then read its official status."""
+    receipts = set()
+    for wrapper in platform_frames(page):
+        if (
+            urlsplit(wrapper.url).path != "/ananas/modules/work/index.html"
+            or wrapper.is_detached()
+        ):
+            continue
+        try:
+            with wrapper.expect_navigation(wait_until="load", timeout=6000):
+                wrapper.evaluate("location.reload()")
+            wrapper.locator("iframe").first.wait_for(state="attached", timeout=4000)
+            for frame in wrapper.child_frames:
+                frame.wait_for_url(
+                    re.compile(r"/work/"), wait_until="domcontentloaded", timeout=4000
+                )
+                url = urlsplit(frame.url)
+                if (
+                    url.scheme != "https"
+                    or not (url.hostname or "").endswith(".chaoxing.com")
+                    or "/work/" not in url.path
+                ):
+                    continue
+                if not receipt_visible(frame) or action(
+                    frame, SUBMIT_ACTIONS + SAVE_ACTIONS
+                ):
+                    continue
+                query = parse_qs(url.query)
+                ids = {
+                    value.removeprefix("work-")
+                    for name in ("originJobId", "oldWorkId")
+                    for value in query.get(name, [])
+                    if re.fullmatch(r"(?:work-)?[0-9]+", value)
+                }
+                if len(ids) == 1:
+                    receipts.update(ids)
+        except BrowserError:
+            continue
+    return receipts
+
+
+def await_confirmation(task, client, key, chapter, reason, *, receipt_page=None):
     task.hold = {
         "course": key,
         "chapter": chapter["id"],
@@ -785,11 +855,16 @@ def await_confirmation(task, client, key, chapter, reason):
     }
     task.note(reason)
 
+    receipts = set()
+
     def checked():
         isolated = clone_catalog(client)
         try:
             return isolated.chapter_confirmed(
-                key, chapter["id"], expect_quiz=task.expect_quiz
+                key,
+                chapter["id"],
+                expect_quiz=task.expect_quiz,
+                **({"submitted_work": receipts} if receipts else {}),
             )
         finally:
             isolated.http.close()
@@ -804,6 +879,8 @@ def await_confirmation(task, client, key, chapter, reason):
             except (CatalogError, requests.RequestException):
                 task.note("读取学习通完成状态失败，稍后继续核对本章")
             task.delay(30)
+            if receipt_page is not None:
+                receipts.update(refreshed_work_receipts(receipt_page))
     finally:
         task.hold = None
 
@@ -820,6 +897,7 @@ def run_chapter(task, client, page, key, chapter, bank, config, history):
     task.note("正在打开章节")
     history.studying(title, chapter["title"], lane=task.id)
     reason = None
+    receipt_page = None
     try:
         task.checkpoint()
         opened = retry_locked(client, key, chapter, task, opts)
@@ -828,7 +906,19 @@ def run_chapter(task, client, page, key, chapter, bank, config, history):
             and opened["visited"]
             and opts["work_redo_enabled"] == "false"
         ):
-            task.note("学习通目录已标记本章完成")
+            if opts["quiz"] == "true" and any(
+                job["type"] == "workid" and job.get("passed") is not True
+                for jobs, _ in client.cards(
+                    client.course(key), opened["id"], include_passed_work=True
+                )
+                for job in jobs
+            ):
+                task.expect_quiz = True
+                receipt_page = page
+                task.note("目录已标记完成，正在打开尚无提交回执的测验")
+                study_chapter(page, opened, task, bank, config, quiz_only=True)
+            else:
+                task.note("学习通目录已标记本章完成")
         elif page is None:
             if study_in_script(client, key, opened, task, bank, config) is False:
                 raise Skipped()
@@ -869,7 +959,12 @@ def run_chapter(task, client, page, key, chapter, bank, config, history):
 
     if task.strict and not (outcome == "success" and task.submitted):
         await_confirmation(
-            task, client, key, chapter, reason or "等待学习通确认本章任务点和测验状态"
+            task,
+            client,
+            key,
+            chapter,
+            reason or "等待学习通确认本章任务点和测验状态",
+            receipt_page=receipt_page,
         )
         outcome, reason = "success", None
     if outcome == "success":

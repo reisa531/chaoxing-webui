@@ -6,6 +6,12 @@ import time
 from api.answer_check import check_judgement
 
 QUESTIONS = ".singleQuesId:visible"
+SUBMIT_ACTIONS = ("提交", "提交作业", "提交测验", "Submit")
+SAVE_ACTIONS = ("暂存", "暂时保存", "保存", "保存答案", "Save")
+SUBMISSION_RECEIPT = re.compile(
+    r"^\s*(?:已提交|提交成功|作业已完成|测验已完成|待批阅|已批阅|本次成绩\s*[:：]?\s*\d+(?:\.\d+)?\s*分|Successfully submitted|Submitted successfully)[。.!！]?\s*$",
+    re.I,
+)
 TYPES = {
     "0": "single",
     "1": "multiple",
@@ -136,13 +142,35 @@ def has_feedback(frame, pattern):
     return found.count() and found.is_visible()
 
 
+def receipt_visible(frame, pattern=SUBMISSION_RECEIPT):
+    return any(
+        node.is_visible()
+        and node.evaluate("e => !e.closest('.singleQuesId,button,a,[role=button]')")
+        for node in frame.get_by_text(pattern).all()
+    )
+
+
 def perform_quiz(frame, task, bank, fields, previous=None):
+    if not action(frame, SUBMIT_ACTIONS + SAVE_ACTIONS):
+        if receipt_visible(frame):
+            task.note("官网显示本次测验已提交")
+            return "confirmed"
+        task.attend("测验页没有可用的作答按钮，也未显示提交回执，请在官网核对。")
+        return "manual"
     if not bank:
         task.attend("本章测验需要手动作答。")
         return "manual"
     nodes = frame.locator(QUESTIONS).all()
     if frame.locator("#cxSecretStyle,.singleQuesId .font-cxsecret:visible").count():
         task.attend(f"本章 {len(nodes)} 道题使用平台的保护字体，请在官方测验中作答。")
+        return "manual"
+    if frame.locator(
+        ".singleQuesId"
+    ).evaluate_all("""nodes => nodes.some(node =>
+        node.querySelector('input:checked,[aria-checked=true],.selected,.checked') ||
+        [...node.querySelectorAll('textarea,input[type=text],[contenteditable=true],input[type=hidden][name^=answer]')]
+          .some(el => (el.type !== 'hidden' || /^answer[0-9]+$/.test(el.name)) && (el.value ?? el.textContent ?? '').trim()))"""):
+        task.attend("官网已有作答草稿，请在官网核对或提交。")
         return "manual"
     parsed = [question_data(node) for node in nodes]
     inputs = [dict(q) for q, _ in parsed]
@@ -179,32 +207,22 @@ def perform_quiz(frame, task, bank, fields, previous=None):
         and ratio >= float(fields["cover_rate"])
     )
     verb = "提交" if submit else "保存"
-    button = action(
-        frame,
-        ["提交", "提交作业", "提交测验", "Submit"]
-        if submit
-        else ["暂存", "保存", "保存答案", "Save"],
-    )
+    button = action(frame, SUBMIT_ACTIONS if submit else SAVE_ACTIONS)
     task.note(f"题库已填写 {matched}/{len(nodes)} 题")
     if not button or not matched:
         task.attend("当前题目需要在官方章节核对。")
         return "manual"
     task.checkpoint()
-    terms = (
-        r"提交成功|已提交|作业已完成|测验已完成|Successfully submitted|Submitted successfully"
+    expected = (
+        SUBMISSION_RECEIPT
         if submit
-        else r"暂存成功|保存成功|已保存|已暂存|Saved successfully"
-    )
-    expected = re.compile(r"^\s*(?:" + terms + r")[。.!！]?\s*$", re.IGNORECASE)
-
-    def acknowledged():
-        return any(
-            node.is_visible()
-            and node.evaluate("e => !e.closest('.singleQuesId,button,a')")
-            for node in frame.get_by_text(expected).all()
+        else re.compile(
+            r"^\s*(?:暂存成功|保存成功|已保存|已暂存|Saved successfully)[。.!！]?\s*$",
+            re.I,
         )
+    )
 
-    if acknowledged():
+    if receipt_visible(frame, expected):
         task.attend("操作前页面已有结果提示，请核对本章提交状态。")
         return "manual"
 
@@ -226,7 +244,7 @@ def perform_quiz(frame, task, bank, fields, previous=None):
         end = time.monotonic() + 4
         while time.monotonic() < end and not frame.is_detached():
             task.checkpoint()
-            if acknowledged():
+            if receipt_visible(frame, expected):
                 task.note("课程页面显示已" + verb)
                 return "submitted" if submit else "saved"
             dialog = frame.get_by_role("dialog").filter(

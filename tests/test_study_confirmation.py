@@ -115,6 +115,17 @@ class ConfirmationTest(unittest.TestCase):
         ]:
             c.cards = Mock(return_value=[(jobs, {})])
             self.assertEqual(c.chapter_confirmed("k", "a", expect_quiz=True), ok)
+        missing = {"type": "workid", "jobid": "work-123"}
+        c.cards = Mock(return_value=[([missing], {})])
+        for ids, expected in [({"123"}, True), ({"987"}, False)]:
+            self.assertEqual(
+                c.chapter_confirmed("k", "a", expect_quiz=True, submitted_work=ids),
+                expected,
+            )
+        c.cards = Mock(return_value=[([{**missing, "passed": False}], {})])
+        self.assertFalse(
+            c.chapter_confirmed("k", "a", expect_quiz=True, submitted_work={"123"})
+        )
         c.contents.return_value[0]["visited"] = False
         self.assertFalse(c.chapter_confirmed("k", "a", expect_quiz=True))
 

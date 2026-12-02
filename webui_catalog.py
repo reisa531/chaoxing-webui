@@ -202,7 +202,7 @@ class Catalog:
         ]
         return bool(flags) and all(flags)
 
-    def chapter_confirmed(self, key, chapter, *, expect_quiz):
+    def chapter_confirmed(self, key, chapter, *, expect_quiz, submitted_work=()):
         point = next((p for p in self.contents(key) if p["id"] == chapter), None)
         if (
             not point
@@ -217,7 +217,13 @@ class Catalog:
                 if (
                     job["type"] != "workid"
                     or not job.get("jobid")
-                    or job.get("passed") is not True
+                    or not (
+                        job.get("passed") is True
+                        or (
+                            job.get("passed") is None
+                            and job["jobid"].removeprefix("work-") in submitted_work
+                        )
+                    )
                 ):
                     return False
                 found_quiz = True

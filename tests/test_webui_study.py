@@ -342,6 +342,65 @@ class NativeBrowserTest(unittest.TestCase):
             )
         self.assertEqual(self.page.evaluate("window.clicks"), 1)
 
+    def test_read_only_receipt_and_existing_draft_do_not_query_or_submit(self):
+        from webui_study import NeedsAttention
+
+        bank = Mock()
+        task = Task("quiet")
+        fields = {"submit": "true", "cover_rate": "1", "delay": "0"}
+        self.page.set_content(
+            '<div class="singleQuesId"><legend>复习</legend></div><output>已提交</output>'
+        )
+        self.assertEqual(
+            perform_quiz(self.page.main_frame, task, bank, fields), "confirmed"
+        )
+        for markup, reason in [
+            ('<div class="singleQuesId"><legend>已提交</legend></div>', "没有可用"),
+            (
+                '<div class="singleQuesId"><input type=radio checked></div><button>提交</button>',
+                "已有作答草稿",
+            ),
+            (
+                '<div class="singleQuesId"><span class="font-cxsecret">示例</span></div><button>提交</button>',
+                "保护字体",
+            ),
+        ]:
+            self.page.set_content(markup)
+            with self.assertRaisesRegex(NeedsAttention, reason):
+                perform_quiz(self.page.main_frame, task, bank, fields)
+        bank.query_all.assert_not_called()
+
+    def test_external_submission_visible_after_refreshing_only_the_quiz_viewer(self):
+        from webui_study import refreshed_work_receipts
+
+        submitted = False
+        opened = []
+
+        def route(req):
+            from urllib.parse import urlsplit
+
+            path = urlsplit(req.request.url).path
+            opened.append((req.request.method, path))
+            if path == "/lesson":
+                html = '<iframe src="/ananas/modules/work/index.html"></iframe>'
+            elif path.endswith("/index.html"):
+                html = '<iframe src="/mooc-ans/work/attempt?originJobId=work-123"></iframe>'
+            else:
+                html = (
+                    "<output>已提交</output>" if submitted else "<button>提交</button>"
+                )
+            req.fulfill(
+                content_type="text/html; charset=utf-8", body="<!doctype html>" + html
+            )
+
+        self.page.route("**/*", route)
+        self.page.goto("https://mooc1.chaoxing.com/lesson")
+        self.assertEqual(refreshed_work_receipts(self.page), set())
+        submitted = True
+        self.assertEqual(refreshed_work_receipts(self.page), {"123"})
+        self.assertEqual(opened.count(("GET", "/lesson")), 1)
+        self.assertTrue(all(method == "GET" for method, _ in opened))
+
     def test_real_audio_reaches_end(self):
         buf = io.BytesIO()
         with wave.open(buf, "wb") as audio:
